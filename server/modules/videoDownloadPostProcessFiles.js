@@ -1,6 +1,6 @@
 const fs = require('fs-extra');
 const path = require('path');
-const { execSync, spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { spawnYtDlpSync } = require('./ytdlpProcess');
 const configModule = require('./configModule');
 const nfoGenerator = require('./nfoGenerator');
@@ -11,11 +11,14 @@ const downloadSettingsResolver = require('./download/downloadSettingsResolver');
 const YtdlpCommandBuilder = require('./download/ytdlpCommandBuilder');
 const { selectSubtitleFilesToPrune } = require('./download/subtitleSidecarPruner');
 const { slimInfoJson } = require('./infoJsonSlimmer');
-const { JobVideoDownload } = require('../models');
+const { JobVideoDownload, Video } = require('../models');
 const videoPersistence = require('./videoPersistence');
 const channelMetadataFetcher = require('./channel/channelMetadataFetcher');
 const channelThumbnails = require('./channel/channelThumbnails');
+const { channelFolderCreationBlock } = require('./libraryRootCheck');
 const { VIDEO_PERSISTED_MARKER } = require('./constants/outputMarkers');
+const { CHANNEL_THUMBNAIL_SCALE_FILTER } = require('./constants/channelThumbnail');
+const { buildChannelUrl } = require('./constants/youtube');
 const logger = require('../logger');
 const logLevelSync = require('./logLevelSync');
 const { buildChannelPath, isFileForVideo, cleanupEmptyParents, moveWithRetries, ensureDirWithRetries, copySyncWithFallback } = require('./filesystem');
@@ -208,7 +211,7 @@ async function downloadChannelThumbnailIfMissing(channelId) {
     try {
 
       // Build the channel URL from the channel ID
-      const channelUrl = `https://www.youtube.com/channel/${channelId}`;
+      const channelUrl = buildChannelUrl(channelId);
 
       // Build yt-dlp command using centralized helper so proxy/sleep/cookies are respected
       const ytdlpArgs = YtdlpCommandBuilder.buildThumbnailDownloadArgs(channelUrl, channelThumbPath);
@@ -229,11 +232,16 @@ async function downloadChannelThumbnailIfMissing(channelId) {
         throw new Error(result.stderr || `yt-dlp exited with code ${result.status}`);
       }
 
-      // Resize the thumbnail to make it smaller
+      // Cap the thumbnail's size
       if (fs.existsSync(channelThumbPath)) {
-        const tempPath = channelThumbPath + '.temp';
-        execSync(
-          `${configModule.ffmpegPath} -loglevel error -y -i "${channelThumbPath}" -vf "scale=iw*0.4:ih*0.4" -q:v 2 "${tempPath}"`,
+        // Must end in .jpg: ffmpeg picks the output format from the extension.
+        const tempPath = path.join(
+          configModule.getImagePath(),
+          `channelthumb-${channelId}-small.jpg`
+        );
+        execFileSync(
+          configModule.ffmpegPath,
+          ['-loglevel', 'error', '-y', '-i', channelThumbPath, '-vf', CHANNEL_THUMBNAIL_SCALE_FILTER, '-q:v', '2', tempPath],
           { stdio: 'pipe' }
         );
         fs.renameSync(tempPath, channelThumbPath);
@@ -432,6 +440,18 @@ async function resolveTrackedOwnerChannelId(youtubeId, metadataChannelId) {
 }
 
 // Main execution wrapped in async IIFE to handle async operations
+// The library check failure that stops this channel folder from being created
+// (libraryRootCheck), or null. A check that cannot run never blocks the move:
+// fail open, like the pause.
+async function channelFolderBlock(channelFolder) {
+  try {
+    return await channelFolderCreationBlock(configModule.directoryPath, channelFolder, Video);
+  } catch (err) {
+    logger.warn({ err }, '[Post-Process] Could not check the downloads folder before the move; moving anyway');
+    return null;
+  }
+}
+
 (async () => {
   if (fs.existsSync(jsonPath)) {
     // Read the JSON file to get the upload_date. Every later write of
@@ -460,7 +480,9 @@ async function resolveTrackedOwnerChannelId(youtubeId, metadataChannelId) {
     }
 
     const filename = path.basename(jsonPath, '.info.json'); // get the filename
-    const matches = filename.match(/\[(.*?)\]/g); // Extract all occurrences of video IDs enclosed in brackets
+    // A token never spans a "[", so an unclosed one left in the title is not
+    // read as the start of the ID.
+    const matches = filename.match(/\[([^[\]]*)\]/g); // Extract all occurrences of video IDs enclosed in brackets
     const id = matches
       ? matches[matches.length - 1].replace(/[[\]]/g, '')
       : 'default'; // take the last match and remove brackets or use 'default'
@@ -707,8 +729,11 @@ async function resolveTrackedOwnerChannelId(youtubeId, metadataChannelId) {
       // Resize the image using ffmpeg with proper settings to avoid deprecated format warnings
       // Using -loglevel error to suppress the deprecated pixel format warnings but still show actual errors
       try {
-        execSync(
-          `${configModule.ffmpegPath} -loglevel error -y -i "${newImageFullPath}" -vf "scale=iw*0.5:ih*0.5" -q:v 2 "${newImageFullPathSmall}"`,
+        // Argument list, never a shell string: the ID in these paths is read
+        // from the downloaded file's name.
+        execFileSync(
+          configModule.ffmpegPath,
+          ['-loglevel', 'error', '-y', '-i', newImageFullPath, '-vf', 'scale=iw*0.5:ih*0.5', '-q:v', '2', newImageFullPathSmall],
           { stdio: 'inherit' }
         );
         fs.rename(newImageFullPathSmall, newImageFullPath);
@@ -795,6 +820,27 @@ async function resolveTrackedOwnerChannelId(youtubeId, metadataChannelId) {
       }
 
       logger.info({ from: videoDirectory, to: targetVideoDirectory, isFlatMode }, '[Post-Process] Moving video directory');
+
+      // The download pause is only checked when a job starts, and never for a
+      // `__subfolder`. A share that is down leaves a bare mount point here, and
+      // a channel folder created on it would make the folder look like the
+      // library to every later check. Ask before creating one.
+      const libraryBlock = await channelFolderBlock(targetChannelFolderForMove);
+      if (libraryBlock) {
+        logger.error(
+          {
+            reason: libraryBlock.reason,
+            storageFolder: libraryBlock.path,
+            detail: libraryBlock.message,
+            src: videoDirectory,
+            dest: targetVideoDirectory
+          },
+          '[Post-Process] The destination folder looks unmounted; not moving this video into it'
+        );
+        logger.error({ videoDirectory }, '[Post-Process] Files remain in temp location');
+        process.exit(1);
+        return;
+      }
 
       try {
         // Ensure parent channel directory exists (with retries for NFS/cross-filesystem transient errors)
@@ -1018,7 +1064,11 @@ async function resolveTrackedOwnerChannelId(youtubeId, metadataChannelId) {
     // must not fail the download.
     if (activeJobId) {
       try {
-        const persisted = await videoPersistence.persistDownloadedVideoForJob({ jobId: activeJobId, youtubeId: id });
+        const persisted = await videoPersistence.persistDownloadedVideoForJob({
+          jobId: activeJobId,
+          youtubeId: id,
+          protect: process.env.YOUTARR_PROTECT_VIDEOS === 'true',
+        });
         if (persisted) {
           // Control marker, not a log line: stdout flows through yt-dlp to
           // YtdlpOutputRouter, which broadcasts videosUpdated to the listing pages.

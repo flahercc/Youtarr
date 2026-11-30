@@ -1,5 +1,6 @@
 import React, { ChangeEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import axios from 'axios';
+import { serverErrorMessage } from '../../../utils/requestError';
 import { Eye, EyeOff, Info } from 'lucide-react';
 import {
   Alert,
@@ -151,10 +152,7 @@ export const MediaServerPlaylistSection: React.FC<MediaServerPlaylistSectionProp
       }
     } catch (err: unknown) {
       setTestStatus('error');
-      const message =
-        (axios.isAxiosError(err) && err.response?.data?.error) ||
-        (err instanceof Error ? err.message : 'Connection failed');
-      setTestMessage(typeof message === 'string' ? message : 'Connection failed');
+      setTestMessage(serverErrorMessage(err, 'Connection failed'));
     } finally {
       setTesting(false);
     }
@@ -176,10 +174,7 @@ export const MediaServerPlaylistSection: React.FC<MediaServerPlaylistSectionProp
         setUsers(res.data.users || []);
       } catch (err: unknown) {
         if (!silent) {
-          const message =
-            (axios.isAxiosError(err) && err.response?.data?.error) ||
-            'Failed to fetch users';
-          setUsersError(typeof message === 'string' ? message : 'Failed to fetch users');
+          setUsersError(serverErrorMessage(err, 'Failed to fetch users'));
         }
         setUsers([]);
       } finally {
@@ -247,10 +242,11 @@ export const MediaServerPlaylistSection: React.FC<MediaServerPlaylistSectionProp
       chipColor={chipColor}
     >
       <Alert severity="info" className="mb-4">
-        <AlertTitle>For native playlist support</AlertTitle>
+        <AlertTitle>Optional connection</AlertTitle>
         <Typography variant="body2">
-          Connecting {label} is required for Youtarr-managed YouTube playlists to appear as native
-          playlists in {label} and Watch Status syncing. All downloads still work without this connection.
+          Connecting {label} lets Youtarr refresh your {label} libraries after each download, show
+          Youtarr-managed YouTube playlists as native playlists in {label}, and sync Watch Status.
+          All downloads still work without this connection.
         </Typography>
       </Alert>
 
@@ -400,7 +396,7 @@ export const MediaServerPlaylistSection: React.FC<MediaServerPlaylistSectionProp
             placeholder="comma,separated,library,ids"
             value={libraryIds.join(', ')}
             onChange={handleLibraryIdsChange}
-            helperText={`${label} library IDs that contain your Youtarr videos. Optional; used to narrow playlist item resolution.`}
+            helperText={`Optional. ${label} library IDs that contain your Youtarr videos, so only those libraries are refreshed after a download. Leave blank to refresh every library.`}
           />
         </Grid>
 

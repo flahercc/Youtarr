@@ -5,21 +5,20 @@ import {
   Snackbar,
   Typography,
 } from '../ui';
-import { Info as InfoIcon } from '../../lib/icons';
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { Link as RouterLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import PlexLibrarySelector from '../PlexLibrarySelector';
 import PlexAuthDialog from '../PlexAuthDialog';
 import ConfigurationSkeleton from '../Configuration/common/ConfigurationSkeleton';
 import { CoreSettingsSection } from '../Configuration/sections/CoreSettingsSection';
 import AppearanceSettingsSection from '../Configuration/sections/AppearanceSettingsSection';
 import { PlexIntegrationSection } from '../Configuration/sections/PlexIntegrationSection';
-import JellyfinSection from '../Configuration/sections/JellyfinSection';
-import EmbySection from '../Configuration/sections/EmbySection';
+import MediaServerPlaylistSection from '../Configuration/sections/MediaServerPlaylistSection';
 import WatchStatusSection from '../Configuration/sections/WatchStatusSection';
 import { SponsorBlockSection } from '../Configuration/sections/SponsorBlockSection';
 import { CookieConfigSection } from '../Configuration/sections/CookieConfigSection';
 import { NotificationsSection } from '../Configuration/sections/NotificationsSection';
 import { RssFeedsSection } from '../Configuration/sections/RssFeedsSection';
+import { ArrBridgeSection } from '../Configuration/sections/ArrBridgeSection';
 import { DownloadPerformanceSection } from '../Configuration/sections/DownloadPerformanceSection';
 import { YtdlpOptionsSection } from '../Configuration/sections/YtdlpOptionsSection';
 import { YtdlpUpdateSection } from '../Configuration/sections/YtdlpUpdateSection';
@@ -47,18 +46,20 @@ import { FILENAME_PRESETS } from '../../utils/filenameTemplate/presets';
 import { validatePrefix } from '../../utils/filenameTemplate/validate';
 import { SETTINGS_PAGES, SettingsIndex } from './SettingsIndex';
 import { MaintenanceSection } from './MaintenanceSection';
+import { AboutSection } from './AboutSection';
 import { SchedulingSection } from '../Configuration/sections/SchedulingSection';
 import { LoggingSection } from '../Configuration/sections/LoggingSection';
 
 interface SettingsProps {
   token: string | null;
+  onRequestsNavLinkPreview?: (visible: boolean | null) => void;
 }
 
 const PREVIEW_CUSTOM_TEMPLATE_MESSAGE = 'Preview this custom filename template before saving.';
 
 const normalizeFilenamePrefix = (prefix?: string | null) => (prefix ?? '').replace(/\s+$/, '');
 
-export function Settings({ token }: SettingsProps) {
+export function Settings({ token, onRequestsNavLinkPreview }: SettingsProps) {
   const location = useLocation();
 
   const {
@@ -80,7 +81,6 @@ export function Settings({ token }: SettingsProps) {
     message: '',
     severity: 'success',
   });
-  const [mobileTooltip, setMobileTooltip] = useState<string | null>(null);
   const [filenamePreviewedPrefix, setFilenamePreviewedPrefix] = useState<string | null>(null);
   const [channelApplyTarget, setChannelApplyTarget] = useState<'stable' | 'nightly' | null>(null);
 
@@ -249,6 +249,12 @@ export function Settings({ token }: SettingsProps) {
   };
 
   useEffect(() => {
+    return () => {
+      onRequestsNavLinkPreview?.(null);
+    };
+  }, [onRequestsNavLinkPreview]);
+
+  useEffect(() => {
     if (!initialConfig) {
       setHasUnsavedChanges(false);
       return;
@@ -260,11 +266,12 @@ export function Settings({ token }: SettingsProps) {
     setHasUnsavedChanges(changed);
   }, [config, initialConfig]);
 
-  const pageTitle = useMemo(() => {
-    if (location.pathname === '/settings') return 'Settings';
+  // null on the index itself
+  const subPageTitle = useMemo(() => {
+    if (location.pathname === '/settings') return null;
     const suffix = location.pathname.replace('/settings/', '');
     const page = SETTINGS_PAGES.find((entry) => entry.key === suffix);
-    return `Settings / ${page?.title || suffix}`;
+    return page?.title || suffix;
   }, [location.pathname]);
 
   return (
@@ -294,7 +301,11 @@ export function Settings({ token }: SettingsProps) {
 
       <div style={{ marginBottom: 16 }}>
         <Typography variant="h5" style={{ fontWeight: 800 }}>
-          {pageTitle}
+          {subPageTitle === null ? 'Settings' : (
+            <>
+              <RouterLink to="/settings" className="hover:underline">Settings</RouterLink> / {subPageTitle}
+            </>
+          )}
         </Typography>
       </div>
 
@@ -311,7 +322,6 @@ export function Settings({ token }: SettingsProps) {
                 deploymentEnvironment={deploymentEnvironment}
                 isPlatformManaged={isPlatformManaged}
                 onConfigChange={handleConfigChange}
-                onMobileTooltipClick={setMobileTooltip}
                 token={token}
                 filenameTemplateSaveRequirement={filenameTemplateSaveRequirement}
                 onFilenameTemplatePreviewSuccess={handleFilenameTemplatePreviewSuccess}
@@ -330,7 +340,7 @@ export function Settings({ token }: SettingsProps) {
               token={token}
             />}
           />
-          <Route path="appearance" element={<AppearanceSettingsSection onMobileTooltipClick={setMobileTooltip} />} />
+          <Route path="appearance" element={<AppearanceSettingsSection />} />
           <Route
             path="plex"
             element={
@@ -345,15 +355,19 @@ export function Settings({ token }: SettingsProps) {
                 onTestConnection={testPlexConnection}
                 onOpenLibrarySelector={openLibrarySelector}
                 onOpenPlexAuthDialog={() => setOpenPlexAuthDialog(true)}
-                onMobileTooltipClick={setMobileTooltip}
                 token={token}
               />
             }
           />
+          {/* Both pages render the same component, so each needs its own key:
+              without one React keeps a single instance across the two routes,
+              and the revealed API key, test result and user list carry over. */}
           <Route
             path="jellyfin"
             element={
-              <JellyfinSection
+              <MediaServerPlaylistSection
+                key="jellyfin"
+                kind="jellyfin"
                 config={config}
                 token={token}
                 onConfigChange={handleConfigChange}
@@ -363,7 +377,9 @@ export function Settings({ token }: SettingsProps) {
           <Route
             path="emby"
             element={
-              <EmbySection
+              <MediaServerPlaylistSection
+                key="emby"
+                kind="emby"
                 config={config}
                 token={token}
                 onConfigChange={handleConfigChange}
@@ -386,7 +402,6 @@ export function Settings({ token }: SettingsProps) {
               <SponsorBlockSection
                 config={config}
                 onConfigChange={handleConfigChange}
-                onMobileTooltipClick={setMobileTooltip}
               />
             }
           />
@@ -399,7 +414,6 @@ export function Settings({ token }: SettingsProps) {
                 setConfig={setConfig}
                 onConfigChange={handleConfigChange}
                 setSnackbar={setSnackbar}
-                onMobileTooltipClick={setMobileTooltip}
               />
             }
           />
@@ -410,7 +424,6 @@ export function Settings({ token }: SettingsProps) {
                 token={token}
                 config={config}
                 onConfigChange={handleConfigChange}
-                onMobileTooltipClick={setMobileTooltip}
                 setSnackbar={setSnackbar}
               />
             }
@@ -428,6 +441,18 @@ export function Settings({ token }: SettingsProps) {
             }
           />
           <Route
+            path="sonarr-radarr"
+            element={
+              <ArrBridgeSection
+                token={token}
+                config={config}
+                savedConfig={initialConfig}
+                onConfigChange={handleConfigChange}
+                setSnackbar={setSnackbar}
+              />
+            }
+          />
+          <Route
             path="downloading"
             element={
               <>
@@ -436,7 +461,6 @@ export function Settings({ token }: SettingsProps) {
                   deploymentEnvironment={deploymentEnvironment}
                   isPlatformManaged={isPlatformManaged}
                   onConfigChange={handleConfigChange}
-                  onMobileTooltipClick={setMobileTooltip}
                   ytDlpVersionInfo={ytDlpVersionInfo}
                   ytDlpUpdateStatus={ytDlpUpdateStatus}
                   onYtDlpUpdate={performYtDlpUpdate}
@@ -444,12 +468,10 @@ export function Settings({ token }: SettingsProps) {
                 <DownloadPerformanceSection
                   config={config}
                   onConfigChange={handleConfigChange}
-                  onMobileTooltipClick={setMobileTooltip}
                 />
                 <YtdlpOptionsSection
                   config={config}
                   onConfigChange={handleConfigChange}
-                  onMobileTooltipClick={setMobileTooltip}
                   token={token}
                   savedCustomArgsCheck={customArgsCheck}
                 />
@@ -466,7 +488,6 @@ export function Settings({ token }: SettingsProps) {
                 config={config}
                 storageAvailable={storageAvailable}
                 onConfigChange={handleConfigChange}
-                onMobileTooltipClick={setMobileTooltip}
               />
             }
           />
@@ -478,7 +499,6 @@ export function Settings({ token }: SettingsProps) {
                 config={config}
                 storageAvailable={storageAvailable}
                 onConfigChange={handleConfigChange}
-                onMobileTooltipClick={setMobileTooltip}
               />
             }
           />
@@ -500,6 +520,12 @@ export function Settings({ token }: SettingsProps) {
                 token={token}
                 apiKeyRateLimit={config.apiKeyRateLimit}
                 onRateLimitChange={(value) => handleConfigChange({ apiKeyRateLimit: value })}
+                externalApiEnabled={isPlatformManaged.externalApiEnabled}
+                showRequestsNavLink={config.showRequestsNavLink}
+                onShowRequestsNavLinkChange={(value) => {
+                  handleConfigChange({ showRequestsNavLink: value });
+                  onRequestsNavLinkPreview?.(value);
+                }}
               />
             }
           />
@@ -533,6 +559,8 @@ export function Settings({ token }: SettingsProps) {
             }
           />
 
+          <Route path="about" element={<AboutSection />} />
+
           <Route path="*" element={<Navigate to="/settings" replace />} />
         </Routes>
       )}
@@ -558,16 +586,6 @@ export function Settings({ token }: SettingsProps) {
       >
         <Alert onClose={() => setSnackbar({ ...snackbar, open: false })} severity={snackbar.severity}>
           {snackbar.message}
-        </Alert>
-      </Snackbar>
-
-      <Snackbar
-        open={mobileTooltip !== null}
-        onClose={() => setMobileTooltip(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      >
-        <Alert onClose={() => setMobileTooltip(null)} severity="info" icon={<InfoIcon />}>
-          {mobileTooltip}
         </Alert>
       </Snackbar>
     </div>

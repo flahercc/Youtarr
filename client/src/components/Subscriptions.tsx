@@ -7,7 +7,6 @@ import {
   Dialog,
   DialogActions,
   DialogContent,
-  DialogTitle,
   Divider,
   Grid,
   LinearProgress,
@@ -15,7 +14,6 @@ import {
   Menu,
   MenuItem,
   Popover,
-  TextField,
   Tooltip,
   Typography,
   ListItemText,
@@ -24,21 +22,24 @@ import {
 } from './ui';
 import {
   HelpOutline as HelpOutlineIcon,
-  FilterAlt as FilterAltIcon,
   SortByAlpha as SortByAlphaIcon,
   ArrowUpward as ArrowUpwardIcon,
   ArrowDownward as ArrowDownwardIcon,
   TableChart as TableChartIcon,
   ViewList as ViewListIcon,
   Save as SaveIcon,
+  Search as SearchIcon,
   MoreVert as MoreVertIcon,
 } from '../lib/icons';
 import { Undo2 as UndoIcon, FolderOpen as FolderSpecialIcon } from 'lucide-react';
 import { MOBILE_NAV_SAFE_GAP } from './layout/navLayoutConstants';
 import useMediaQuery from '../hooks/useMediaQuery';
 import { useNavigate, useLocation } from 'react-router-dom';
-import WebSocketContext, { Message } from '../contexts/WebSocketContext';
+import WebSocketContext from '../contexts/WebSocketContext';
 import { useConfig } from '../hooks/useConfig';
+import { useDebouncedCallback } from '../hooks/useDebouncedCallback';
+import { useInfiniteScrollTrigger } from '../hooks/useInfiniteScrollTrigger';
+import { useSocketEvents } from '../hooks/useSocketEvents';
 import { Channel } from '../types/Channel';
 import { useChannelList } from './Subscriptions/hooks/useChannelList';
 import { ChannelLookupResult, useChannelMutations } from './Subscriptions/hooks/useChannelMutations';
@@ -46,10 +47,12 @@ import ChannelCard from './Subscriptions/components/ChannelCard';
 import ChannelListRow, { CHANNEL_LIST_DESKTOP_TEMPLATE } from './Subscriptions/components/ChannelListRow';
 import {
   channelMatchesFilter,
+  isExplicitChannelReference,
   DEFAULT_SUBFOLDER_KEY,
   normalizeSubFolderKey,
   formatSubFolderLabel,
 } from '../utils/channelHelpers';
+import ConfirmDialog from './shared/ConfirmDialog';
 import HelpDialog from './Subscriptions/HelpDialog';
 import PlaylistHelpDialog from './Subscriptions/PlaylistHelpDialog';
 import PendingSaveBanner from './Subscriptions/components/PendingSaveBanner';
@@ -66,6 +69,7 @@ import AddPlaylistDialog from './Subscriptions/components/AddPlaylistDialog';
 import AddChannelSettingsDialog from './Subscriptions/components/AddChannelSettingsDialog';
 import { NewChannelSettings, PendingChannel } from './Subscriptions/newChannelSettings';
 import PlaylistListBlock from './Subscriptions/components/PlaylistListBlock';
+import LoadMoreFailed from './shared/LoadMoreFailed';
 import DownloadPercentInfo from './Subscriptions/components/DownloadPercentInfo';
 import { useActiveImport } from '../hooks/useActiveImport';
 import { usePlaylistList } from '../hooks/usePlaylistList';
@@ -76,6 +80,9 @@ type ViewMode = 'list' | 'grid';
 type SortOrder = 'asc' | 'desc';
 
 const AUTO_DOWNLOADS_COLUMN_LABEL = 'Auto downloads';
+const CHANNEL_SEARCH_DEBOUNCE_MS = 300;
+const CHANNEL_LIST_MESSAGE_TYPES = ['channelsUpdated'];
+const CHANNEL_REFRESH_DEBOUNCE_MS = 1000;
 
 interface SubscriptionsProps {
   token: string | null;
@@ -94,7 +101,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
   const useInfiniteScroll = config.channelVideosHotLoad ?? false;
   const globalPreferredResolution = config.preferredResolution || '1080';
   const { activeImport } = useActiveImport(token);
-  const loadMoreRef = useRef<HTMLDivElement | null>(null);
 
   const [newSubscriptionUrl, setNewSubscriptionUrl] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
@@ -106,8 +112,8 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
   const [addPlaylistOpen, setAddPlaylistOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [page, setPage] = useState(1);
-  const [filterValue, setFilterValue] = useState('');
-  const [filterAnchorEl, setFilterAnchorEl] = useState<HTMLElement | null>(null);
+  // The add bar's text, applied to the channel list once typing pauses.
+  const [channelSearch, setChannelSearch] = useState('');
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [channelToDelete, setChannelToDelete] = useState<Channel | null>(null);
   const [playlistDeleteConfirmOpen, setPlaylistDeleteConfirmOpen] = useState(false);
@@ -119,7 +125,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
   const [regexPopoverAnchor, setRegexPopoverAnchor] = useState<{ el: HTMLElement; regex: string } | null>(null);
   const [folderMenuAnchor, setFolderMenuAnchor] = useState<null | HTMLElement>(null);
   const [mobileActionsAnchorEl, setMobileActionsAnchorEl] = useState<null | HTMLElement>(null);
-  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const [channelSettingsDialog, setChannelSettingsDialog] = useState<{
     channel: PendingChannel;
     mode: 'add' | 'edit';
@@ -138,11 +143,11 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
     token,
     page,
     pageSize: effectivePageSize,
-    searchTerm: filterValue,
+    searchTerm: channelSearch,
     sortOrder,
     subFolder: selectedSubFolder || undefined,
     append: useInfiniteScroll,
-  }), [token, page, effectivePageSize, filterValue, sortOrder, selectedSubFolder, useInfiniteScroll]);
+  }), [token, page, effectivePageSize, channelSearch, sortOrder, selectedSubFolder, useInfiniteScroll]);
 
   const {
     channels: serverChannels,
@@ -182,15 +187,28 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
 
   const deletedSet = useMemo(() => new Set(deletedChannels), [deletedChannels]);
 
+  // Held while a lookup runs, so a URL being added (typed, or handed over from
+  // Find Channels) does not empty the list behind the lookup.
+  useEffect(() => {
+    if (isAddingChannel) return;
+    const next = typeFilter === 'channels' ? newSubscriptionUrl.trim() : '';
+    if (!next) {
+      setChannelSearch('');
+      return;
+    }
+    const timer = setTimeout(() => setChannelSearch(next), CHANNEL_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [newSubscriptionUrl, typeFilter, isAddingChannel]);
+
   // Pending additions ignore the folder filter: an unsaved add (often seeded with
   // the global-default sentinel) would otherwise vanish and look like a no-op.
   const filteredPendingAdditions = useMemo(
     () =>
       pendingAdditions.filter(
         (channel) =>
-          channelMatchesFilter(channel.uploader || '', channel.url, filterValue)
+          channelMatchesFilter(channel.uploader || '', channel.url, channelSearch)
       ),
-    [pendingAdditions, filterValue]
+    [pendingAdditions, channelSearch]
   );
 
   const visibleServerChannels = useMemo(
@@ -232,7 +250,7 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
 
   useEffect(() => {
     setPage(1);
-  }, [filterValue, sortOrder, viewMode, isMobile, selectedSubFolder]);
+  }, [channelSearch, sortOrder, viewMode, isMobile, selectedSubFolder]);
 
   useEffect(() => {
     if (page > pageCount) {
@@ -244,55 +262,22 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
     setPage(1);
   }, [useInfiniteScroll]);
 
-  useEffect(() => {
-    if (!useInfiniteScroll) {
-      return;
-    }
-    if (!loadMoreRef.current || loading || !hasNextPage) {
-      return;
-    }
+  // A failed load leaves the page number on the page that failed, and loading
+  // the one after it would skip its channels.
+  const loadMoreRef = useInfiniteScrollTrigger({
+    enabled: useInfiniteScroll && !error,
+    loading,
+    hasNextPage,
+    onLoadNextPage: () => setPage((prev) => prev + 1),
+  });
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const [entry] = entries;
-        if (entry.isIntersecting) {
-          setPage((prev) => prev + 1);
-        }
-      },
-      {
-        root: null,
-        rootMargin: '0px 0px 240px 0px',
-        threshold: 0,
-      }
-    );
-
-    observer.observe(loadMoreRef.current);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [loading, hasNextPage, useInfiniteScroll]);
-
-  const handleMessage = useCallback(() => {
+  // Adding channels sends a burst of updates; one reload covers a burst.
+  const scheduleRefetch = useDebouncedCallback(() => {
     if (!hasPendingChanges) {
       refetch();
     }
-  }, [hasPendingChanges, refetch]);
-
-  const messageFilter = useCallback((message: Message) => {
-    return (
-      message.destination === 'broadcast' &&
-      message.source === 'channel' &&
-      message.type === 'channelsUpdated'
-    );
-  }, []);
-
-  useEffect(() => {
-    websocketContext.subscribe(messageFilter, handleMessage);
-    return () => {
-      websocketContext.unsubscribe(handleMessage);
-    };
-  }, [websocketContext, messageFilter, handleMessage]);
+  }, CHANNEL_REFRESH_DEBOUNCE_MS);
+  useSocketEvents(CHANNEL_LIST_MESSAGE_TYPES, scheduleRefetch, scheduleRefetch);
 
   // Shows the lookup outcome: the settings dialog for a found channel (or the
   // pending entry it matches), otherwise a message. Returns false on failure.
@@ -353,10 +338,8 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
     setTypeFilter(next);
     setNewSubscriptionUrl('');
     // The channel toolbar popups are hidden in playlists view; close any left open.
-    setFilterAnchorEl(null);
     setFolderMenuAnchor(null);
     setMobileActionsAnchorEl(null);
-    setMobileFilterOpen(false);
   };
 
   const handleSaveChanges = async () => {
@@ -410,25 +393,8 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
     setRegexPopoverAnchor(null);
   };
 
-  const handleFilterIconClick = (event: React.MouseEvent<HTMLElement>) => {
-    if (isMobile) {
-      setMobileActionsAnchorEl(null);
-      setMobileFilterOpen((prev) => !prev);
-      return;
-    }
-
-    const anchorEl = event.currentTarget;
-    setFilterAnchorEl((prev) => (prev ? null : anchorEl));
-  };
-
-  const handleFilterChange = (value: string) => {
-    setFilterValue(value);
-  };
-
-  const clearFilter = () => {
-    setFilterValue('');
-    setFilterAnchorEl(null);
-    setMobileFilterOpen(false);
+  const handleFindOnYouTube = () => {
+    navigate(`/subscriptions/find?q=${encodeURIComponent(channelSearch)}`);
   };
 
   const handleViewChange = (_: React.MouseEvent<HTMLElement>, next: ViewMode | null) => {
@@ -455,7 +421,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
   };
 
   const handleMobileActionsOpen = (event: React.MouseEvent<HTMLElement>) => {
-    setMobileFilterOpen(false);
     setMobileActionsAnchorEl(event.currentTarget);
   };
   const handleMobileActionsClose = () => setMobileActionsAnchorEl(null);
@@ -546,17 +511,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
                 </Button>
               </div>
 
-              {/* Filter button */}
-              <Button
-                variant={filterValue ? 'contained' : 'outlined'}
-                size="sm"
-                startIcon={<FilterAltIcon size={16} />}
-                onClick={handleFilterIconClick}
-                className="intent-base"
-              >
-                Filters{filterValue ? ' •' : ''}
-              </Button>
-
               <DownloadPercentInfo />
 
               {/* Actions button */}
@@ -640,18 +594,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
                 </button>
               </Tooltip>
 
-              <Tooltip title="Filter by channel name">
-                <button
-                  aria-label="Filter by channel name"
-                  className={`icon-btn${filterValue ? ' icon-btn-primary' : ''}`}
-                  type="button"
-                  onClick={handleFilterIconClick}
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: filterValue ? 'var(--primary)' : 'inherit', display: 'inline-flex', alignItems: 'center', padding: 4, borderRadius: 4 }}
-                >
-                  <FilterAltIcon size={18} />
-                </button>
-              </Tooltip>
-
               <Tooltip title={folderTooltip}>
                 <button
                   aria-label={folderTooltip}
@@ -667,7 +609,7 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
 
             <div className="flex items-center gap-1">
               <Typography variant="body2" color="text.secondary">
-                {(folderControlActive && filterValue) ? `Total matching channels: ${total}` : `Total channels: ${total}`}
+                {(folderControlActive || channelSearch) ? `Total matching channels: ${total}` : `Total channels: ${total}`}
               </Typography>
               {viewMode === 'grid' && <DownloadPercentInfo />}
             </div>
@@ -701,6 +643,21 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
                 {loading && displayChannels.length === 0 ? (
               <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', paddingTop: 24, paddingBottom: 24 }}>
                 <CircularProgress />
+              </div>
+            ) : displayChannels.length === 0 && channelSearch ? (
+              <div className="flex flex-col items-center gap-2 px-2 py-6 text-center">
+                <Typography color="text.secondary" style={{ overflowWrap: 'anywhere' }}>
+                  {`No channels match "${channelSearch}".`}
+                </Typography>
+                {isExplicitChannelReference(channelSearch) ? (
+                  <Typography variant="body2" color="text.secondary">
+                    Use the Channel button above to add it.
+                  </Typography>
+                ) : (
+                  <Button variant="outlined" startIcon={<SearchIcon size={16} />} onClick={handleFindOnYouTube}>
+                    Find on YouTube
+                  </Button>
+                )}
               </div>
             ) : displayChannels.length === 0 ? (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingTop: 24, paddingBottom: 24 }}>
@@ -792,6 +749,9 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
                         <CircularProgress size={20} />
                       </div>
                     )}
+                    {error && displayChannels.length > 0 && (
+                      <LoadMoreFailed message="Could not load channels." onRetry={() => void refetch()} />
+                    )}
                   </>
                 ) : (
                   <>
@@ -838,80 +798,6 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
           ))
         )}
       </Menu>
-
-      <Popover
-        open={!isMobile && Boolean(filterAnchorEl)}
-        anchorEl={filterAnchorEl}
-        onClose={() => setFilterAnchorEl(null)}
-        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        transformOrigin={{vertical: 'bottom', horizontal: 'center'}}
-      >
-        <div style={{ padding: 16, minWidth: 240 }}>
-          <TextField
-            label="Filter channels"
-            value={filterValue}
-            onChange={(e) => handleFilterChange(e.target.value)}
-            fullWidth
-            autoFocus
-          />
-          {filterValue && (
-            <Button size="small" onClick={clearFilter} style={{ marginTop: 8 }}>
-              Clear filter
-            </Button>
-          )}
-        </div>
-      </Popover>
-
-      {isMobile && mobileFilterOpen && (
-        <>
-          <div
-            aria-hidden="true"
-            onClick={() => setMobileFilterOpen(false)}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 1299,
-              backgroundColor: 'var(--overlay-backdrop-background)',
-            }}
-          />
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="channel-filter-sheet-title"
-            style={{
-              position: 'fixed',
-              left: 8,
-              right: 8,
-              bottom: 'calc(var(--mobile-nav-total-offset, 0px) + 8px)',
-              zIndex: 1300,
-              backgroundColor: 'var(--card)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius-ui)',
-              boxShadow: 'var(--shadow-hard)',
-              padding: 12,
-            }}
-          >
-            <Typography id="channel-filter-sheet-title" variant="subtitle2" style={{ fontWeight: 700, marginBottom: 8 }}>
-              Filter channels
-            </Typography>
-            <TextField
-              label="Filter channels"
-              value={filterValue}
-              onChange={(e) => handleFilterChange(e.target.value)}
-              fullWidth
-              autoFocus
-            />
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 8 }}>
-              <Button size="small" variant="outlined" onClick={clearFilter} disabled={!filterValue}>
-                Clear filter
-              </Button>
-              <Button size="small" onClick={() => setMobileFilterOpen(false)}>
-                Done
-              </Button>
-            </div>
-          </div>
-        </>
-      )}
 
       <Dialog open={dialogOpen} onClose={() => { setDialogOpen(false); setDialogMessage(null); }}>
         <DialogContent>
@@ -966,43 +852,33 @@ const Subscriptions: React.FC<SubscriptionsProps> = ({ token }) => {
         </div>
       </Grow>
 
-      <Dialog
+      <ConfirmDialog
         open={deleteConfirmOpen}
-        onClose={() => setDeleteConfirmOpen(false)}
+        tone="danger"
+        title="Remove channel?"
+        confirmLabel="Remove"
+        onCancel={() => setDeleteConfirmOpen(false)}
+        onConfirm={handleDeleteConfirm}
       >
-        <DialogTitle>Remove channel?</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Removing this channel will stop automatic downloads but won't delete existing videos or history.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setDeleteConfirmOpen(false)}>Cancel</Button>
-          <Button onClick={handleDeleteConfirm} color="error">
-            Remove
-          </Button>
-        </DialogActions>
-      </Dialog>
+        <Typography>
+          Removing this channel will stop automatic downloads but won't delete existing videos or history.
+        </Typography>
+      </ConfirmDialog>
 
-      <Dialog
+      <ConfirmDialog
         open={playlistDeleteConfirmOpen}
-        onClose={() => setPlaylistDeleteConfirmOpen(false)}
+        tone="danger"
+        title="Remove playlist?"
+        confirmLabel="Remove"
+        onCancel={() => setPlaylistDeleteConfirmOpen(false)}
+        onConfirm={handlePlaylistDeleteConfirm}
       >
-        <DialogTitle>Remove playlist?</DialogTitle>
-        <DialogContent>
-          <Typography>
-            Removing this playlist will stop automatic downloads and hide it from your
-            subscriptions. Existing videos, media server playlists, and .m3u files won't be
-            deleted. Re-adding it later restores its previous settings.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPlaylistDeleteConfirmOpen(false)}>Cancel</Button>
-          <Button onClick={handlePlaylistDeleteConfirm} color="error">
-            Remove
-          </Button>
-        </DialogActions>
-      </Dialog>
+        <Typography>
+          Removing this playlist will stop automatic downloads and hide it from your
+          subscriptions. Existing videos, media server playlists, and .m3u files won't be
+          deleted. Re-adding it later restores its previous settings.
+        </Typography>
+      </ConfirmDialog>
 
       <HelpDialog open={helpDialogOpen} onClose={() => setHelpDialogOpen(false)} isMobile={isMobile} />
 
