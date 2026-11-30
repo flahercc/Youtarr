@@ -190,7 +190,7 @@ export function useNewVideosQueue(token: string | null): UseNewVideosQueueResult
         units.push({
           request: axios.post(
             `/api/playlists/${playlistId}/videos/bulk-ignore`,
-            { youtubeIds: group.map((v) => v.youtube_id) },
+            { videoIds: group.map((v) => v.youtube_id) },
             { headers }
           ),
           videoCount: group.length,

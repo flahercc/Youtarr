@@ -262,6 +262,12 @@ describe('EmbyAdapter', () => {
     expect(axios.get.mock.calls[0][1].params.includeItemTypes).toBe('Video,Movie,Episode');
   });
 
+  test('resolveItemIdByFilepath leaves out the Jellyfin-only collapseBoxSetItems option', async () => {
+    axios.get.mockResolvedValueOnce({ data: { Items: [] } });
+    await new EmbyAdapter(cfg).resolveItemIdByFilepath('/youtube/ChanA/Video [v1].mp4');
+    expect(axios.get.mock.calls[0][1].params).not.toHaveProperty('collapseBoxSetItems');
+  });
+
   test('createPlaylist with mediaType audio sends MediaType Audio', async () => {
     axios.post.mockResolvedValueOnce({ data: { Id: 'pl1' } });
     const adapter = new EmbyAdapter(cfg);
@@ -275,6 +281,79 @@ describe('EmbyAdapter', () => {
     const adapter = new EmbyAdapter(cfg);
     await adapter.replacePlaylistItems('old-id', ['T1'], { name: 'YT: Audio PL', public: false, mediaType: 'audio' });
     expect(axios.post.mock.calls[0][2].params.MediaType).toBe('Audio');
+  });
+
+  describe('refreshAfterDownload', () => {
+    const scanParams = {
+      Recursive: true,
+      ImageRefreshMode: 'Default',
+      MetadataRefreshMode: 'Default',
+      ReplaceAllImages: false,
+      ReplaceAllMetadata: false,
+    };
+
+    test('refreshes every library when no Video Library IDs are set', async () => {
+      axios.post.mockResolvedValue({ status: 204 });
+      await new EmbyAdapter(cfg).refreshAfterDownload();
+
+      expect(axios.post).toHaveBeenCalledTimes(1);
+      expect(axios.post).toHaveBeenCalledWith(
+        'http://emby:8096/Library/Refresh',
+        null,
+        expect.objectContaining({ headers: { 'X-Emby-Token': 'KEY' } })
+      );
+    });
+
+    test('refreshes only the configured libraries when Video Library IDs are set', async () => {
+      axios.post.mockResolvedValue({ status: 204 });
+      await new EmbyAdapter({ ...cfg, embyVideoLibraryIds: ['14438', ' 14545 '] }).refreshAfterDownload();
+
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      for (const id of ['14438', '14545']) {
+        expect(axios.post).toHaveBeenCalledWith(
+          `http://emby:8096/Items/${id}/Refresh`,
+          null,
+          expect.objectContaining({
+            headers: { 'X-Emby-Token': 'KEY' },
+            params: scanParams,
+            timeout: expect.any(Number),
+          })
+        );
+      }
+    });
+
+    test('URL-encodes a library id', async () => {
+      axios.post.mockResolvedValue({ status: 204 });
+      await new EmbyAdapter({ ...cfg, embyVideoLibraryIds: ['a/b'] }).refreshAfterDownload();
+
+      expect(axios.post.mock.calls[0][0]).toBe('http://emby:8096/Items/a%2Fb/Refresh');
+    });
+
+    test('warns about a library that fails and still refreshes the others', async () => {
+      const logger = require('../../../../logger');
+      axios.post
+        .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500 }, message: 'Request failed with status code 500' })
+        .mockResolvedValueOnce({ status: 204 });
+
+      await expect(
+        new EmbyAdapter({ ...cfg, embyVideoLibraryIds: ['bad', 'good'] }).refreshAfterDownload()
+      ).resolves.toBeUndefined();
+
+      expect(axios.post).toHaveBeenCalledTimes(2);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 500, libraryId: 'bad' }),
+        expect.stringMatching(/Video Library IDs/)
+      );
+    });
+
+    test('does not reject when the full refresh fails', async () => {
+      const logger = require('../../../../logger');
+      axios.post.mockRejectedValueOnce({ isAxiosError: true, code: 'ECONNREFUSED', message: 'connect ECONNREFUSED' });
+
+      await expect(new EmbyAdapter(cfg).refreshAfterDownload()).resolves.toBeUndefined();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('fetchWatchStates', () => {
@@ -350,6 +429,12 @@ describe('EmbyAdapter', () => {
           }),
         })
       );
+    });
+
+    test('leaves the Jellyfin-only collapseBoxSetItems option out of both listings', async () => {
+      serveItems();
+      await new EmbyAdapter(singleUserCfg).fetchWatchStates();
+      expect(itemsCalls().map(([, { params }]) => 'collapseBoxSetItems' in params)).toEqual([false, false]);
     });
 
     test('lists every user when all-users is enabled (the default)', async () => {
