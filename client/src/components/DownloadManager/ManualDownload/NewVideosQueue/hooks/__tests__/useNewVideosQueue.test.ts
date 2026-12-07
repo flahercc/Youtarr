@@ -224,7 +224,7 @@ describe('useNewVideosQueue', () => {
     // Both PL1 videos collapse into one bulk-ignore call for that playlist.
     expect(axios.post).toHaveBeenCalledWith(
       '/api/playlists/PL1/videos/bulk-ignore',
-      { youtubeIds: ['plv1', 'plv2'] },
+      { videoIds: ['plv1', 'plv2'] },
       { headers: { 'x-access-token': 't' } }
     );
     expect(axios.post).toHaveBeenCalledTimes(3);
