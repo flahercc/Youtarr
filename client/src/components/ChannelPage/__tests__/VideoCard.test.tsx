@@ -68,8 +68,7 @@ describe('VideoCard Component', () => {
     test('renders duration chip for regular videos', () => {
       renderWithProviders(<VideoCard {...defaultProps} />);
       // Duration is 600 seconds = 10 minutes
-      const durationChip = screen.getByText(/10/);
-      expect(durationChip).toBeInTheDocument();
+      expect(screen.getByText('10m')).toBeInTheDocument();
     });
 
     test('does not render duration chip for shorts', () => {
@@ -236,6 +235,12 @@ describe('VideoCard Component', () => {
   });
 
   describe('Video Selection (Checkbox)', () => {
+    test('does not render checkbox for youtube removed videos', () => {
+      const removedVideo = { ...mockVideo, youtube_removed: true };
+      renderWithProviders(<VideoCard {...defaultProps} video={removedVideo} />);
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
     test('renders checkbox for never downloaded videos', () => {
       renderWithProviders(<VideoCard {...defaultProps} />);
       expect(screen.getByRole('checkbox')).toBeInTheDocument();
@@ -884,6 +889,31 @@ describe('VideoCard Component', () => {
     test('does not render Watched chip when watchedBy is absent', () => {
       renderWithProviders(<VideoCard {...defaultProps} />);
       expect(screen.queryByText('Watched')).not.toBeInTheDocument();
+    });
+  });
+  describe('Members-only access', () => {
+    test('shows the access chip and a checkbox for a video the cookies can open', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'confirmed' as const };
+      renderWithProviders(<VideoCard {...defaultProps} video={video} />);
+
+      expect(screen.getByText('Members: access')).toBeInTheDocument();
+      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+    });
+
+    test('shows the access chip and no checkbox for a video the cookies were denied', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'denied' as const };
+      renderWithProviders(<VideoCard {...defaultProps} video={video} />);
+
+      expect(screen.getByText('Members: no access')).toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    test('shows no access chip without cookies', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'no_cookies' as const };
+      renderWithProviders(<VideoCard {...defaultProps} video={video} />);
+
+      expect(screen.queryByText(/^Members:/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
   });
 });

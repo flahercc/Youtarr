@@ -6,8 +6,8 @@ const { MEDIA_TAB_TYPE_MAP } = require('./tabsUtils');
 const logger = require('../logger');
 const videoActivity = require('./download/videoActivity');
 const { findArchiveOnlyIds } = require('./archiveOnlyIds');
-
-const WATCH_URL_PREFIX = 'https://www.youtube.com/watch?v=';
+const membersAccess = require('./membersAccess');
+const { buildWatchUrl } = require('./constants/youtube');
 
 // Mirrors the yt-dlp manual-download match filter
 // (availability!=subscriber_only & !is_live & live_status!=is_upcoming), so
@@ -38,7 +38,22 @@ class ChannelDownloadAllModule {
       attributes: ['youtube_id', 'duration', 'availability', 'live_status'],
     });
 
-    const candidates = rows.filter(isEligibleAvailability);
+    // Mirror the yt-dlp match filter (members-only rule from
+    // membersAccess.buildDownloadFilter, !is_live, live_status!=is_upcoming)
+    // so the preview count matches what yt-dlp will accept: members-only
+    // videos count only when cookies are set and have not been denied them.
+    const membersOnlyIds = rows
+      .filter((row) => row.availability === 'subscriber_only')
+      .map((row) => row.youtube_id);
+    const membersStates = membersOnlyIds.length > 0
+      ? await membersAccess.getStates(membersOnlyIds, { knownMembersOnly: new Set(membersOnlyIds) })
+      : new Map();
+    const candidates = rows.filter(
+      (row) =>
+        !membersAccess.isBlockedState(membersStates.get(row.youtube_id)) &&
+        row.live_status !== 'is_live' &&
+        row.live_status !== 'is_upcoming'
+    );
 
     if (candidates.length === 0) {
       return [];
@@ -92,7 +107,7 @@ class ChannelDownloadAllModule {
     const settings = { ...overrideSettings };
     delete settings.allowRedownload;
 
-    const urls = videos.map((video) => `${WATCH_URL_PREFIX}${video.youtube_id}`);
+    const urls = videos.map((video) => buildWatchUrl(video.youtube_id));
     const admission = await downloadModule.doSpecificDownloads({
       body: {
         urls,
@@ -135,7 +150,7 @@ class ChannelDownloadAllModule {
 
     await downloadModule.doSpecificDownloads({
       body: {
-        urls: [`${WATCH_URL_PREFIX}${youtubeId}`],
+        urls: [buildWatchUrl(youtubeId)],
         channelId,
         jobLabel: newVideoDownloadJobLabel(row),
       },

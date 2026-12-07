@@ -255,7 +255,7 @@ module.exports = function createChannelRoutes({ verifyToken, channelModule, arch
    *                       type: boolean
    *                       description: true when the channel row already existed in the database
    *       400:
-   *         description: URL is missing
+   *         description: URL is missing or is not a YouTube URL
    *       403:
    *         description: Cookies required
    *       404:
@@ -285,7 +285,13 @@ module.exports = function createChannelRoutes({ verifyToken, channelModule, arch
     } catch (error) {
       req.log.error({ err: error, url }, 'Failed to get channel info');
 
-      if (error.code === 'CHANNEL_NOT_FOUND') {
+      if (error.code === 'INVALID_CHANNEL_URL') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Enter a YouTube channel URL.',
+          error: error.message
+        });
+      } else if (error.code === 'CHANNEL_NOT_FOUND') {
         return res.status(404).json({
           status: 'error',
           message: 'Channel not found. Please check the URL and try again.',
@@ -913,6 +919,36 @@ module.exports = function createChannelRoutes({ verifyToken, channelModule, arch
    *     responses:
    *       200:
    *         description: List of channel videos
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 videos:
+   *                   type: array
+   *                   items:
+   *                     type: object
+   *                     properties:
+   *                       youtube_id:
+   *                         type: string
+   *                       availability:
+   *                         type: string
+   *                         nullable: true
+   *                         description: YouTube availability; `subscriber_only` marks a members-only video
+   *                       members_access:
+   *                         type: string
+   *                         enum: [no_cookies, unchecked, confirmed, denied]
+   *                         description: Present on members-only videos only. Whether the configured cookies can open the video; `no_cookies` and `denied` are not downloaded.
+   *                 freshFetchPerformed:
+   *                   type: boolean
+   *                   description: True when this request waited for a YouTube listing of the tab (a tab with no stored videos, or never listed) and it succeeded.
+   *                 listingFinishedAt:
+   *                   type: string
+   *                   format: date-time
+   *                   description: Present with `freshFetchPerformed`. The `finishedAt` of the `lastResult` that listing left on the fetch-status endpoint; the videos that result counts are already in this response.
+   *                 refreshing:
+   *                   type: boolean
+   *                   description: True when a YouTube listing of the tab is running that this request did not wait for. The videos returned are the stored ones; follow the listing through the fetch-status endpoint, whose `lastResult` says how many videos it added.
    *       400:
    *         description: Invalid maxRating
    *       404:
@@ -1081,6 +1117,22 @@ module.exports = function createChannelRoutes({ verifyToken, channelModule, arch
    *                     stage:
    *                       type: string
    *                       enum: [listing, saving]
+   *                 lastResult:
+   *                   type: object
+   *                   description: Outcome of the tab's last background refresh, present on a tab-specific check for two minutes after it ended. Load More fetches leave none.
+   *                   properties:
+   *                     type:
+   *                       type: string
+   *                       enum: [autoRefresh, feedCheck]
+   *                       description: What started the refresh, a channel page request or the scheduled feed check
+   *                     newVideos:
+   *                       type: integer
+   *                       description: Videos the refresh added to the tab's listing
+   *                     failed:
+   *                       type: boolean
+   *                     finishedAt:
+   *                       type: string
+   *                       format: date-time
    */
   router.get('/api/channels/:channelId/fetch-status', verifyToken, async (req, res) => {
     const { channelId } = req.params;
@@ -1201,6 +1253,9 @@ module.exports = function createChannelRoutes({ verifyToken, channelModule, arch
    *                   rating:
    *                     type: string
    *                     nullable: true
+   *                   protect:
+   *                     type: boolean
+   *                     description: Protect the downloaded videos from automatic removal
    *     responses:
    *       202:
    *         description: Download job queued

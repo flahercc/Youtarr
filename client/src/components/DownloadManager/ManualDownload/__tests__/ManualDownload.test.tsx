@@ -67,10 +67,10 @@ jest.mock('../BulkImportDialog', () => {
 });
 
 jest.mock('../DownloadSettingsDialog', () => {
-  return function MockDownloadSettingsDialog({ open, onClose, onConfirm, videoCount }: any) {
+  return function MockDownloadSettingsDialog({ open, onClose, onConfirm, videoCount, defaultProtect }: any) {
     if (!open) return null;
     return (
-      <div data-testid="download-settings-dialog">
+      <div data-testid="download-settings-dialog" data-default-protect={String(defaultProtect)}>
         <span data-testid="dialog-video-count">{videoCount}</span>
         <button onClick={() => onConfirm(null)} data-testid="confirm-download">
           Start Download
@@ -189,8 +189,51 @@ describe('ManualDownload', () => {
     fireEvent.click(screen.getByTestId('validate-button'));
 
     await waitFor(() => {
-      expect(screen.getByText('This video is members-only and cannot be downloaded.')).toBeInTheDocument();
+      expect(screen.getByText('This video is members-only. Add cookies from an account that is a member of this channel in Settings to download it.')).toBeInTheDocument();
     });
+  });
+
+  test('says the cookies account is not a member when members access was denied', async () => {
+    mockedAxios.post.mockResolvedValueOnce({ data: { isValidUrl: true, isMembersOnly: true, membersAccess: 'denied' } });
+
+    render(<ManualDownload onStartDownload={mockOnStartDownload} token={mockToken} />);
+    fireEvent.click(screen.getByTestId('validate-button'));
+
+    expect(await screen.findByText('This video is members-only, and the account in your cookies is not a member of this channel.')).toBeInTheDocument();
+  });
+
+  test('shows a bot check as a warning that stays on screen', async () => {
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { isValidUrl: false, errorCode: 'COOKIES_REQUIRED', error: 'YouTube wants you to sign in.' },
+    });
+
+    render(<ManualDownload onStartDownload={mockOnStartDownload} token={mockToken} />);
+    fireEvent.click(screen.getByTestId('validate-button'));
+
+    expect(await screen.findByTestId('validation-warning')).toHaveTextContent('YouTube wants you to sign in.');
+  });
+
+  test('shows the server reason for another coded lookup failure', async () => {
+    mockedAxios.post.mockResolvedValueOnce({
+      data: { isValidUrl: false, errorCode: 'LOOKUP_FAILED', error: 'Video unavailable' },
+    });
+
+    render(<ManualDownload onStartDownload={mockOnStartDownload} token={mockToken} />);
+    fireEvent.click(screen.getByTestId('validate-button'));
+
+    expect(await screen.findByText('Video unavailable')).toBeInTheDocument();
+    expect(screen.queryByTestId('validation-warning')).not.toBeInTheDocument();
+  });
+
+  test('opens the settings dialog with the protect default it was given', async () => {
+    mockedAxios.post.mockResolvedValueOnce({ data: mockValidationResponse });
+
+    render(<ManualDownload onStartDownload={mockOnStartDownload} token={mockToken} defaultProtect />);
+    fireEvent.click(screen.getByTestId('validate-button'));
+    await screen.findByTestId('manual-video-test123');
+    fireEvent.click(screen.getByTestId('trigger-download-selected'));
+
+    expect(await screen.findByTestId('download-settings-dialog')).toHaveAttribute('data-default-protect', 'true');
   });
 
   test('prevents duplicate videos in the queue', async () => {

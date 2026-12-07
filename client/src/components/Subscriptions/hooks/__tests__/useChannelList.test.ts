@@ -655,6 +655,55 @@ describe('useChannelList', () => {
     });
   });
 
+  describe('Out-of-order responses', () => {
+    const responseFor = (uploader: string) => ({
+      data: { channels: [{ ...mockChannel, uploader }], total: 1, totalPages: 1 },
+    });
+
+    const renderWithTwoPendingSearches = () => {
+      const resolvers: Array<(value: unknown) => void> = [];
+      axios.get.mockImplementation(() => new Promise((resolve) => { resolvers.push(resolve); }));
+
+      const view = renderHook(
+        ({ searchTerm }: { searchTerm: string }) => useChannelList({ ...defaultParams, searchTerm }),
+        { initialProps: { searchTerm: 'a' } }
+      );
+      view.rerender({ searchTerm: 'ab' });
+
+      return { ...view, resolvers };
+    };
+
+    test('ignores a response that arrives after a newer request has answered', async () => {
+      const { result, resolvers } = renderWithTwoPendingSearches();
+      await waitFor(() => {
+        expect(resolvers).toHaveLength(2);
+      });
+
+      await act(async () => {
+        resolvers[1](responseFor('Newer'));
+      });
+      await act(async () => {
+        resolvers[0](responseFor('Older'));
+      });
+
+      expect(result.current.channels[0].uploader).toBe('Newer');
+    });
+
+    test('keeps loading until the newest request answers', async () => {
+      const { result, resolvers } = renderWithTwoPendingSearches();
+      await waitFor(() => {
+        expect(resolvers).toHaveLength(2);
+      });
+
+      await act(async () => {
+        resolvers[0](responseFor('Older'));
+      });
+
+      expect(result.current.loading).toBe(true);
+      expect(result.current.channels).toEqual([]);
+    });
+  });
+
   describe('Loading State Management', () => {
     test('sets loading to true during fetch', async () => {
       let resolvePromise: (value: any) => void;
@@ -793,6 +842,42 @@ describe('useChannelList', () => {
           subFolder: 'test-folder',
         },
       });
+    });
+
+    test('a refetch held from an earlier page reloads the rows loaded now and replaces them', async () => {
+      type Params = { page: number; pageSize: number };
+      const channel = (id: string, uploader: string): Channel => ({
+        ...mockChannel, channel_id: id, url: `https://www.youtube.com/channel/${id}`, uploader,
+      });
+      let onServer = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((name, index) => channel(`UC${index}`, name));
+      axios.get.mockImplementation((_url: string, { params }: { params: Params }) => {
+        const start = (params.page - 1) * params.pageSize;
+        const channels = onServer.slice(start, start + params.pageSize);
+        return Promise.resolve({ data: { channels, total: onServer.length, totalPages: 3 } });
+      });
+
+      const { result, rerender } = renderHook(
+        ({ page }: { page: number }) => useChannelList({ ...defaultParams, page, pageSize: 2, append: true }),
+        { initialProps: { page: 1 } }
+      );
+      await waitFor(() => expect(result.current.channels).toHaveLength(2));
+      const heldRefetch = result.current.refetch;
+      rerender({ page: 2 });
+      await waitFor(() => expect(result.current.channels).toHaveLength(4));
+
+      // One channel was renamed and one removed since the pages loaded.
+      onServer = [channel('UC0', 'One renamed'), ...onServer.slice(2)];
+      axios.get.mockClear();
+      await act(async () => {
+        await heldRefetch();
+      });
+
+      // One request for exactly the four rows that were loaded.
+      expect(axios.get.mock.calls.map(([, config]: [string, { params: Params }]) => config.params))
+        .toEqual([expect.objectContaining({ page: 1, pageSize: 4 })]);
+      expect(result.current.channels.map((entry) => entry.uploader))
+        .toEqual(['One renamed', 'Three', 'Four', 'Five']);
+      expect(result.current.totalPages).toBe(3);
     });
   });
 
