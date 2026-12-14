@@ -36,7 +36,7 @@ const axios = require('axios');
 const props = {
   config: DEFAULT_CONFIG,
   deploymentEnvironment: { timezone: 'Europe/Paris', platform: null, isWsl: false },
-  isPlatformManaged: { plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false },
+  isPlatformManaged: { plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false, externalApiEnabled: false },
   onConfigChange: jest.fn(),
   fieldErrors: {},
   token: 'tok',
@@ -68,7 +68,7 @@ beforeEach(() => {
 const rowHeader = (label: string) => within(screen.getByRole('region', { name: label }))
   .getByRole('button', { name: new RegExp(`^${label}`) });
 
-test('groups the eight schedules and shows the server timezone', () => {
+test('groups every schedule and shows the server timezone', () => {
   renderWithProviders(<SchedulingSection {...props} />);
   SCHEDULE_FIELDS.forEach((field) => {
     expect(screen.getByRole('region', { name: field.label })).toBeInTheDocument();

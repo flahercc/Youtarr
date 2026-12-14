@@ -176,4 +176,89 @@ describe('useManualVideoQueue', () => {
 
     expect(result.current.validatedVideos.map(v => v.youtubeId)).toEqual(['b']);
   });
+
+  test('validateUrl shows a bot check as a lasting warning, not an invalid URL', async () => {
+    axios.post.mockResolvedValueOnce({
+      data: { isValidUrl: false, errorCode: 'COOKIES_REQUIRED', error: 'Bot detection encountered.' },
+    });
+
+    const { result } = renderHook(() => useManualVideoQueue('t'));
+
+    await act(async () => {
+      await result.current.validateUrl('https://www.youtube.com/watch?v=bot');
+    });
+
+    expect(result.current.validationWarning).toBe('Bot detection encountered.');
+    expect(result.current.errorMessage).toBeNull();
+  });
+
+  test('validateUrl shows the server reason for other coded failures', async () => {
+    axios.post.mockResolvedValueOnce({
+      data: { isValidUrl: false, errorCode: 'TIMEOUT', error: 'Request timed out. Please try again.' },
+    });
+
+    const { result } = renderHook(() => useManualVideoQueue('t'));
+
+    await act(async () => {
+      await result.current.validateUrl('https://www.youtube.com/watch?v=slow');
+    });
+
+    expect(result.current.errorMessage).toBe('Request timed out. Please try again.');
+    expect(result.current.validationWarning).toBeNull();
+  });
+
+  test('validateUrl keeps its own wording for a malformed URL', async () => {
+    axios.post.mockResolvedValueOnce({
+      data: { isValidUrl: false, errorCode: 'INVALID_URL', error: 'Invalid YouTube URL format' },
+    });
+
+    const { result } = renderHook(() => useManualVideoQueue('t'));
+
+    await act(async () => {
+      await result.current.validateUrl('bad');
+    });
+
+    expect(result.current.errorMessage).toBe('Invalid YouTube URL. Please check the URL and try again.');
+  });
+
+  test('validateUrl says when the cookies are not a member of the channel', async () => {
+    axios.post.mockResolvedValueOnce({
+      data: { isValidUrl: true, isAlreadyDownloaded: false, isMembersOnly: true, membersAccess: 'denied' },
+    });
+
+    const { result } = renderHook(() => useManualVideoQueue('t'));
+
+    await act(async () => {
+      await result.current.validateUrl('https://www.youtube.com/watch?v=members');
+    });
+
+    expect(result.current.errorMessage).toMatch(/not a member of this channel/);
+  });
+
+  test('validateUrl keeps the members access of a video the cookies can open', async () => {
+    axios.post.mockResolvedValueOnce({
+      data: {
+        isValidUrl: true,
+        isAlreadyDownloaded: false,
+        isMembersOnly: false,
+        membersAccess: 'confirmed',
+        metadata: {
+          youtubeId: 'mem',
+          url: 'https://www.youtube.com/watch?v=mem',
+          channelName: 'Channel',
+          videoTitle: 'Title',
+          duration: 60,
+          publishedAt: 1700000000,
+        },
+      },
+    });
+
+    const { result } = renderHook(() => useManualVideoQueue('t'));
+
+    await act(async () => {
+      await result.current.validateUrl('https://www.youtube.com/watch?v=mem');
+    });
+
+    expect(result.current.validatedVideos[0].membersAccess).toBe('confirmed');
+  });
 });

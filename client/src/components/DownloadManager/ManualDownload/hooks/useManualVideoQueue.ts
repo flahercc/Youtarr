@@ -1,8 +1,12 @@
 import { useCallback, useState } from 'react';
 import axios from 'axios';
+import { serverErrorMessage } from '../../../../utils/requestError';
 import { VideoInfo, ValidationResponse } from '../types';
 
 const ENRICH_CHUNK_SIZE = 25;
+// errorCode values of POST /api/checkYoutubeVideoURL this page treats specially.
+const BOT_CHECK_CODE = 'COOKIES_REQUIRED';
+const INVALID_URL_CODE = 'INVALID_URL';
 
 interface EnrichedVideoMeta {
   title: string;
@@ -34,6 +38,8 @@ interface UseManualVideoQueueResult {
   isValidating: boolean;
   errorMessage: string | null;
   successMessage: string | null;
+  validationWarning: string | null;
+  setValidationWarning: (message: string | null) => void;
   setErrorMessage: (message: string | null) => void;
   setSuccessMessage: (message: string | null) => void;
   validateUrl: (url: string) => Promise<boolean>;
@@ -50,6 +56,7 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
   const [isValidating, setIsValidating] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [validationWarning, setValidationWarning] = useState<string | null>(null);
 
   const handleBulkImport = useCallback((videos: VideoInfo[]) => {
     setValidatedVideos(prev => [...prev, ...videos]);
@@ -76,6 +83,7 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
     setIsValidating(true);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setValidationWarning(null);
 
     try {
       const response = await axios.post<ValidationResponse>(
@@ -90,12 +98,22 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
       const { data } = response;
 
       if (!data.isValidUrl) {
-        setErrorMessage('Invalid YouTube URL. Please check the URL and try again.');
+        // A coded error means the URL was fine and the YouTube lookup failed,
+        // so the server's reason is shown; a bot check gets the warning that
+        // stays on screen, since it takes more than a glance to read.
+        const serverReason = data.errorCode && data.errorCode !== INVALID_URL_CODE ? data.error : undefined;
+        if (serverReason && data.errorCode === BOT_CHECK_CODE) {
+          setValidationWarning(serverReason);
+        } else {
+          setErrorMessage(serverReason || 'Invalid YouTube URL. Please check the URL and try again.');
+        }
         return false;
       }
 
       if (data.isMembersOnly) {
-        setErrorMessage('This video is members-only and cannot be downloaded.');
+        setErrorMessage(data.membersAccess === 'denied'
+          ? 'This video is members-only, and the account in your cookies is not a member of this channel.'
+          : 'This video is members-only. Add cookies from an account that is a member of this channel in Settings to download it.');
         return false;
       }
 
@@ -107,6 +125,7 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
           media_type: data.metadata.media_type || 'video',
           isAlreadyDownloaded: data.isAlreadyDownloaded || false,
           isMembersOnly: false, // Always false since we return early if true
+          membersAccess: data.membersAccess ?? null,
         };
 
         const alreadyInList = validatedVideos.some(v => v.youtubeId === videoInfo.youtubeId);
@@ -128,10 +147,8 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
       console.error('Error validating URL:', error);
       if (axios.isAxiosError(error) && error.response?.status === 429) {
         setErrorMessage('Too many requests. Please wait a moment and try again.');
-      } else if (axios.isAxiosError(error) && error.response?.data?.error) {
-        setErrorMessage(error.response.data.error);
       } else {
-        setErrorMessage('Failed to validate URL. Please try again.');
+        setErrorMessage(serverErrorMessage(error, 'Failed to validate URL. Please try again.'));
       }
       return false;
     } finally {
@@ -149,6 +166,8 @@ export function useManualVideoQueue(token: string | null): UseManualVideoQueueRe
     isValidating,
     errorMessage,
     successMessage,
+    validationWarning,
+    setValidationWarning,
     setErrorMessage,
     setSuccessMessage,
     validateUrl,

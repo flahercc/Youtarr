@@ -51,6 +51,7 @@ const createMockResponse = () => {
 
 const createServerModule = ({
   authEnabled = 'true',
+  externalApiEnabled,
   passwordHash = 'hashed-password',
   session,
   skipInitialize = false,
@@ -72,6 +73,11 @@ const createServerModule = ({
           delete process.env.AUTH_ENABLED;
         } else {
           process.env.AUTH_ENABLED = authEnabled;
+        }
+        if (externalApiEnabled === undefined) {
+          delete process.env.EXTERNAL_API_ENABLED;
+        } else {
+          process.env.EXTERNAL_API_ENABLED = externalApiEnabled;
         }
 
         const defaultSessionUpdate = jest.fn().mockResolvedValue();
@@ -147,6 +153,7 @@ const createServerModule = ({
         const configModuleMock = {
           directoryPath: '/downloads',
           getConfig: jest.fn(() => configState),
+          onConfigChange: jest.fn(),
           updateConfig: jest.fn((patch) => Object.assign(configState, patch)),
           getImagePath: jest.fn(() => '/images'),
           getCookiesStatus: jest.fn(() => ({
@@ -287,7 +294,10 @@ const createServerModule = ({
           run: jest.fn(),
           isBusyError: jest.fn(() => false)
         }));
+        // Same reason: playlistModule loads ytdlpCommandBuilder.
+        jest.doMock('../modules/playlistModule', () => ({}));
         // ChannelVideo mock - use provided mock or default
+        jest.doMock('../modules/membersAccess');
         jest.doMock('../models/channelvideo', () => channelVideoMock || {
           update: jest.fn().mockResolvedValue([1]),
           findOne: jest.fn().mockResolvedValue({
@@ -342,6 +352,7 @@ const createServerModule = ({
         jest.doMock('../modules/logLevelSync', () => ({ apply: jest.fn(), subscribe: jest.fn() }));
         jest.doMock('../modules/storageGuard', () => ({
           initialize: jest.fn().mockResolvedValue({ paused: false, reasons: [] }),
+          setLibraryCheck: jest.fn(),
           refresh: jest.fn().mockResolvedValue({ paused: false, reasons: [] }),
           isPausedError: jest.fn(() => false),
           describe: jest.fn(() => ''),
@@ -409,6 +420,7 @@ const createServerModule = ({
 
 afterEach(() => {
   delete process.env.AUTH_ENABLED;
+  delete process.env.EXTERNAL_API_ENABLED;
 });
 
 describe('server routes - plex integration', () => {
@@ -1444,5 +1456,28 @@ describe('server routes - getplexlibraries with test params', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual([]);
+  });
+});
+
+
+describe('external API capability consistency', () => {
+  test.each([
+    ['true', true],
+    [' true ', true],
+    ['TRUE', true],
+    ['false', false],
+    [undefined, false],
+  ])('keeps the route gate and /getconfig aligned for EXTERNAL_API_ENABLED=%s', async (externalApiEnabled, expected) => {
+    const { app } = await createServerModule({ externalApiEnabled });
+    const handlers = findRouteHandlers(app, 'get', '/getconfig');
+    const getConfigHandler = handlers[handlers.length - 1];
+    const req = createMockRequest({});
+    const res = createMockResponse();
+
+    await getConfigHandler(req, res);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.isPlatformManaged.externalApiEnabled).toBe(expected);
+    expect(require('../modules/externalApi/externalApiConfig').isExternalApiEnabled()).toBe(expected);
   });
 });

@@ -11,6 +11,9 @@ describe('CronJobs', () => {
   let mockConfigModule;
   let mockConfigStore;
   let mockTabVideoCounts;
+  let mockChannelFeedCheck;
+  let mockCookieHealth;
+  let mockCookieTest;
 
   beforeEach(() => {
     jest.resetModules();
@@ -88,10 +91,22 @@ describe('CronJobs', () => {
     };
     jest.doMock('../channel/tabVideoCounts', () => mockTabVideoCounts);
 
+    mockChannelFeedCheck = {
+      run: jest.fn(),
+      isRunning: jest.fn(() => false)
+    };
+    jest.doMock('../channel/channelFeedCheck', () => mockChannelFeedCheck);
+
+    mockCookieHealth = { runScheduledCheck: jest.fn() };
+    jest.doMock('../cookieHealth', () => mockCookieHealth);
+    mockCookieTest = { isRunning: jest.fn(() => false) };
+    jest.doMock('../cookieTest', () => mockCookieTest);
+
     // Mock configModule with a tiny in-memory store so the auto-update job can read/write
     mockConfigStore = { autoUpdateYtdlp: true };
     mockConfigModule = {
       getConfig: jest.fn(() => mockConfigStore),
+      getCookiesPath: jest.fn(() => null),
       onConfigChange: jest.fn(),
       updateConfig: jest.fn((next) => { mockConfigStore = next; }),
       isElfhostedPlatform: jest.fn(() => false)
@@ -111,10 +126,11 @@ describe('CronJobs', () => {
   });
 
   describe('initialize', () => {
-    test('should register all five cron jobs', () => {
+    test('should register all six cron jobs', () => {
       cronJobs.initialize();
 
-      expect(mockSchedule.schedule).toHaveBeenCalledTimes(5);
+      expect(mockSchedule.schedule).toHaveBeenCalledTimes(6);
+      expect(mockSchedule.schedule).toHaveBeenCalledWith('30 * * * *', expect.any(Function), expect.objectContaining({ scheduled: false }));
       expect(mockSchedule.schedule).toHaveBeenCalledWith('45 4 * * *', expect.any(Function), expect.objectContaining({ scheduled: false }));
       expect(mockSchedule.schedule).toHaveBeenCalledWith('0 2 * * *', expect.any(Function), expect.objectContaining({ scheduled: false }));
       expect(mockSchedule.schedule).toHaveBeenCalledWith('0 3 * * *', expect.any(Function), expect.objectContaining({ scheduled: false }));
@@ -137,11 +153,11 @@ describe('CronJobs', () => {
     const listener = mockConfigModule.onConfigChange.mock.calls[0][0];
     mockConfigStore.otherSetting = true;
     listener();
-    expect(mockSchedule.schedule).toHaveBeenCalledTimes(5);
+    expect(mockSchedule.schedule).toHaveBeenCalledTimes(6);
     const original = mockSchedule.schedule.mock.results[0].value;
     mockConfigStore.autoRemovalFrequency = '0 18 * * *';
     listener();
-    expect(mockSchedule.schedule).toHaveBeenCalledTimes(6);
+    expect(mockSchedule.schedule).toHaveBeenCalledTimes(7);
     expect(original.stop).toHaveBeenCalledTimes(1);
     expect(mockSchedule.schedule).toHaveBeenLastCalledWith(
       '0 18 * * *', expect.any(Function), expect.objectContaining({ name: 'youtarr:autoRemovalFrequency' })
@@ -152,7 +168,7 @@ describe('CronJobs', () => {
     mockConfigStore.autoUpdateYtdlp = false;
     mockConfigStore.autoRemovalEnabled = false;
     cronJobs.initialize();
-    expect(mockSchedule.schedule).toHaveBeenCalledTimes(4);
+    expect(mockSchedule.schedule).toHaveBeenCalledTimes(5);
     expect(mockSchedule.schedule).toHaveBeenCalledWith(
       '0 2 * * *', expect.any(Function), expect.any(Object)
     );
@@ -489,17 +505,6 @@ describe('CronJobs', () => {
       await resolvedPromise;
 
       expect(mockLogger.info).toHaveBeenCalledWith('Video metadata backfill completed successfully');
-    });
-
-    test('should log message when backfill times out', async () => {
-      const resolvedPromise = Promise.resolve({ timedOut: true });
-      mockVideosModule.backfillVideoMetadata.mockReturnValue(resolvedPromise);
-
-      await backfillCallback();
-
-      await resolvedPromise;
-
-      expect(mockLogger.info).toHaveBeenCalledWith('Video metadata backfill reached time limit, will continue at the next scheduled run');
     });
 
     test('should handle errors during backfill', async () => {
@@ -939,6 +944,132 @@ describe('CronJobs', () => {
       const blocker = await scheduledTaskManager.getRunBlocker('channelVideoCountsFrequency');
 
       expect(blocker).toEqual(expect.objectContaining({ reason: 'youtube-throttled', availableAt }));
+    });
+  });
+
+  describe('channel feed check', () => {
+    const feedCheckCallback = () => mockSchedule.schedule.mock.calls
+      .find((call) => call[2].name === 'youtarr:channelFeedCheckFrequency')[1];
+
+    beforeEach(() => {
+      cronJobs.initialize();
+    });
+
+    test('registers the feed check at its default time', () => {
+      expect(mockSchedule.schedule).toHaveBeenCalledWith(
+        '30 * * * *', expect.any(Function), expect.objectContaining({ name: 'youtarr:channelFeedCheckFrequency' })
+      );
+    });
+
+    test('records the feed check summary', async () => {
+      const summary = { status: 'success', outcome: 'completed', message: 'Checked 3 channels. No new videos.' };
+      mockChannelFeedCheck.run.mockResolvedValue(summary);
+
+      await expect(feedCheckCallback()()).resolves.toEqual(expect.objectContaining(summary));
+    });
+
+    test('records an error run when the check throws', async () => {
+      mockChannelFeedCheck.run.mockRejectedValue(new Error('db down'));
+
+      await expect(feedCheckCallback()()).resolves.toEqual(expect.objectContaining({ status: 'error', outcome: 'error', message: 'db down' }));
+    });
+
+    test('a manual run enters cooldown until the next one is allowed', async () => {
+      const scheduledTaskManager = require('../scheduledTaskManager');
+      mockChannelFeedCheck.run.mockResolvedValue({ status: 'success', outcome: 'completed', message: 'ok' });
+
+      const first = await scheduledTaskManager.runNow('channelFeedCheckFrequency', { trigger: 'manual' });
+      await first.completion;
+
+      const blocker = await scheduledTaskManager.getRunBlocker('channelFeedCheckFrequency');
+
+      expect(blocker).toEqual(expect.objectContaining({ reason: 'cooldown' }));
+    });
+
+    test('reports the task as running while a check is in progress', () => {
+      const scheduledTaskManager = require('../scheduledTaskManager');
+      mockChannelFeedCheck.isRunning.mockReturnValue(true);
+
+      const status = scheduledTaskManager.getStatus().find((task) => task.id === 'channelFeedCheckFrequency');
+
+      expect(status.running).toBe(true);
+    });
+  });
+
+  describe('cookie check', () => {
+    const cookieCheckCalls = () => mockSchedule.schedule.mock.calls
+      .filter((call) => call[2].name === 'youtarr:cookieCheckFrequency');
+
+    test('is not scheduled while cookies are turned off', () => {
+      cronJobs.initialize();
+
+      expect(cookieCheckCalls()).toHaveLength(0);
+    });
+
+    describe('with cookies turned on', () => {
+      beforeEach(() => {
+        mockConfigStore.cookiesEnabled = true;
+        mockConfigModule.getCookiesPath.mockReturnValue('/config/cookies.user.txt');
+        cronJobs.initialize();
+      });
+
+      test('is scheduled every 8 hours by default', () => {
+        expect(cookieCheckCalls().map((call) => call[0])).toEqual(['10 */8 * * *']);
+      });
+
+      test('records the check summary', async () => {
+        const summary = { status: 'error', outcome: 'rejected', message: 'YouTube did not accept the cookies.' };
+        mockCookieHealth.runScheduledCheck.mockResolvedValue(summary);
+
+        await expect(cookieCheckCalls()[0][1]()).resolves.toEqual(expect.objectContaining(summary));
+      });
+
+      test('records an error run when the check throws', async () => {
+        mockCookieHealth.runScheduledCheck.mockRejectedValue(new Error('copy failed'));
+
+        await expect(cookieCheckCalls()[0][1]()).resolves.toEqual(
+          expect.objectContaining({ status: 'error', outcome: 'error', message: 'copy failed' })
+        );
+      });
+
+      test('a manual run enters cooldown until the next one is allowed', async () => {
+        const scheduledTaskManager = require('../scheduledTaskManager');
+        mockCookieHealth.runScheduledCheck.mockResolvedValue({ status: 'success', outcome: 'valid', message: 'ok' });
+
+        const first = await scheduledTaskManager.runNow('cookieCheckFrequency', { trigger: 'manual' });
+        await first.completion;
+
+        const blocker = await scheduledTaskManager.getRunBlocker('cookieCheckFrequency');
+
+        expect(blocker).toEqual(expect.objectContaining({ reason: 'cooldown' }));
+      });
+
+      test('reports the task as running while a cookie test is in progress', () => {
+        const scheduledTaskManager = require('../scheduledTaskManager');
+        mockCookieTest.isRunning.mockReturnValue(true);
+
+        const status = scheduledTaskManager.getStatus().find((task) => task.id === 'cookieCheckFrequency');
+
+        expect(status.running).toBe(true);
+      });
+
+      test('refuses a manual run while no cookie file is active', async () => {
+        const scheduledTaskManager = require('../scheduledTaskManager');
+        mockConfigModule.getCookiesPath.mockReturnValue(null);
+
+        const blocker = await scheduledTaskManager.getRunBlocker('cookieCheckFrequency');
+
+        expect(blocker).toEqual(expect.objectContaining({ reason: 'no-cookie-file' }));
+      });
+    });
+
+    test('reports a manual run as turned off, not as missing a file, while cookies are off', async () => {
+      const scheduledTaskManager = require('../scheduledTaskManager');
+      cronJobs.initialize();
+
+      const blocker = await scheduledTaskManager.getRunBlocker('cookieCheckFrequency');
+
+      expect(blocker).toEqual(expect.objectContaining({ reason: 'disabled' }));
     });
   });
 

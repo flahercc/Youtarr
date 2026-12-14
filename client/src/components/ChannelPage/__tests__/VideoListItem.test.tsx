@@ -215,6 +215,12 @@ describe('VideoListItem Component', () => {
       expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
 
+    test('does not render checkbox for youtube removed videos', () => {
+      const removedVideo = { ...mockVideo, youtube_removed: true };
+      renderWithProviders(<VideoListItem {...defaultProps} video={removedVideo} />);
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
     test('passes onMobileTooltip to StillLiveDot component', () => {
       const onMobileTooltip = jest.fn();
       const liveVideo = { ...mockVideo, live_status: 'is_live' };
@@ -887,6 +893,31 @@ describe('VideoListItem Component', () => {
     test('does not render Watched chip when watchedBy is absent', () => {
       renderWithProviders(<VideoListItem {...defaultProps} />);
       expect(screen.queryByText('Watched')).not.toBeInTheDocument();
+    });
+  });
+  describe('Members-only access', () => {
+    test('shows the access chip and a checkbox for a video the cookies can open', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'confirmed' as const };
+      renderWithProviders(<VideoListItem {...defaultProps} video={video} />);
+
+      expect(screen.getByText('Members: access')).toBeInTheDocument();
+      expect(screen.getByRole('checkbox')).toBeInTheDocument();
+    });
+
+    test('shows the access chip and no checkbox for a video the cookies were denied', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'denied' as const };
+      renderWithProviders(<VideoListItem {...defaultProps} video={video} />);
+
+      expect(screen.getByText('Members: no access')).toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    test('shows no access chip without cookies', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'no_cookies' as const };
+      renderWithProviders(<VideoListItem {...defaultProps} video={video} />);
+
+      expect(screen.queryByText(/^Members:/)).not.toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
     });
   });
 });

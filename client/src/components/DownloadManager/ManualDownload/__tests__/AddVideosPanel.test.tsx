@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import AddVideosPanel from '../AddVideosPanel';
@@ -61,5 +61,27 @@ describe('AddVideosPanel', () => {
     );
 
     expect(screen.getByPlaceholderText('Paste YouTube video URL here...')).toBeDisabled();
+  });
+
+  test('shows a validation warning and dismisses it', async () => {
+    const user = userEvent.setup();
+    const onDismissWarning = jest.fn();
+    render(
+      <AddVideosPanel
+        onValidate={jest.fn()}
+        isValidating={false}
+        disabled={false}
+        onOpenBulkImport={jest.fn()}
+        validationWarning="Bot detection encountered."
+        onDismissWarning={onDismissWarning}
+      />
+    );
+
+    const warning = screen.getByTestId('validation-warning');
+    expect(within(warning).getByText('Could not add this video')).toBeInTheDocument();
+    expect(within(warning).getByText('Bot detection encountered.')).toBeInTheDocument();
+
+    await user.click(within(warning).getByRole('button', { name: 'Close' }));
+    expect(onDismissWarning).toHaveBeenCalled();
   });
 });

@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CssBaseline } from '../ui';
-import { SETTINGS_PAGES } from '../Settings/SettingsIndex';
+import { SETTINGS_GROUPS, SETTINGS_PAGES } from '../Settings/SettingsIndex';
 import { useThemeEngine } from '../../contexts/ThemeEngineContext';
 import { NavHeader } from './NavHeader';
 import { NavSidebar } from './NavSidebar';
 import { BackgroundDecorations } from './BackgroundDecorations';
 import UpdateAvailableBanner from './UpdateAvailableBanner';
 import DownloadPauseBanner from './DownloadPauseBanner';
+import SupportPromptDialog from './SupportPromptDialog';
 import { NavItem } from './navigation';
 import { getThemeById, getThemeLayoutCssVars, resolveThemeLayoutPolicy } from '../../themes';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -14,7 +15,7 @@ import { HEADER_HEIGHT_DESKTOP, HEADER_HEIGHT_MOBILE, NAV_SIDEBAR_COLLAPSED_WIDT
 import './layoutFallback.css';
 
 import { Tv as SubscriptionsIcon, Library as VideoLibraryIcon } from 'lucide-react';
-import { Download as DownloadIcon, Settings as SettingsIcon } from '../../lib/icons';
+import { ClipboardList as RequestsIcon, Download as DownloadIcon, Settings as SettingsIcon } from '../../lib/icons';
 
 interface AppShellProps {
   token: string | null;
@@ -27,6 +28,7 @@ interface AppShellProps {
   serverVersion?: string;
   ytDlpUpdateAvailable?: boolean;
   ytDlpUpdateTooltip?: string;
+  showRequestsNavLink?: boolean;
   children: React.ReactNode;
 }
 
@@ -43,6 +45,7 @@ export function AppShell({
   serverVersion,
   ytDlpUpdateAvailable = false,
   ytDlpUpdateTooltip,
+  showRequestsNavLink = true,
   children,
 }: AppShellProps) {
   const isMobile = useMediaQuery('(max-width: 767px)');
@@ -115,6 +118,8 @@ export function AppShell({
         key: page.key,
         label: page.title,
         to: `/settings/${page.key}`,
+        matchPrefix: true,
+        group: SETTINGS_GROUPS.find((group) => group.key === page.group)?.title,
       })),
     []
   );
@@ -147,15 +152,22 @@ export function AppShell({
           subItems: downloadsSubItems,
         },
         {
+          key: 'requests' as const,
+          label: 'Requests',
+          icon: <RequestsIcon />,
+          to: '/requests',
+        },
+        {
           key: 'settings' as const,
           label: 'Settings',
           oldLabel: 'Configuration',
           icon: <SettingsIcon />,
           to: '/settings',
           subItems: settingsSubItems,
+          hideSubItemsOnMobile: true,
         },
-      ],
-    [channelsSubItems, videosSubItems, downloadsSubItems, settingsSubItems]
+      ].filter((item) => item.key !== 'requests' || showRequestsNavLink),
+    [channelsSubItems, videosSubItems, downloadsSubItems, settingsSubItems, showRequestsNavLink]
   );
 
   const toggleDrawer = () => {
@@ -293,6 +305,7 @@ export function AppShell({
       </main>
 
       <UpdateAvailableBanner show={updateAvailable} serverVersion={serverVersion} />
+      <SupportPromptDialog token={token} />
     </div>
   );
 }

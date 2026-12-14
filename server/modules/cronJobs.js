@@ -2,6 +2,8 @@ const scheduledTasks = require('./scheduledTaskManager');
 const { getSchedule, MANUAL_RUN_COOLDOWN_MS } = require('./scheduleConfig');
 const rescanRunSummary = require('./rescanRunSummary');
 const ytdlpUpdateRunSummary = require('./ytdlpUpdateRunSummary');
+const cookieHealth = require('./cookieHealth');
+const cookieTest = require('./cookieTest');
 const logger = require('../logger');
 
 const BYTES_PER_GB = 1024 ** 3;
@@ -64,6 +66,7 @@ function initialize(deps = {}) {
   const ytdlpModule = require('./ytdlpModule');
   const configModule = require('./configModule');
   const tabVideoCounts = require('./channel/tabVideoCounts');
+  const channelFeedCheck = require('./channel/channelFeedCheck');
   const { refreshYtDlpVersionCache } = deps;
 
   logger.info('Initializing scheduled cron jobs');
@@ -170,9 +173,7 @@ function initialize(deps = {}) {
         trigger,
         ignoreLibraryCheck: trigger === 'manual' && ignoreLibraryCheck === true,
       });
-      if (result && result.timedOut) {
-        logger.info('Video metadata backfill reached time limit, will continue at the next scheduled run');
-      } else if (!result || result.status !== 'error') {
+      if (!result || result.status !== 'error') {
         logger.info('Video metadata backfill completed successfully');
       }
       return result ? rescanRunSummary.toRunRecord(result) : undefined;
@@ -241,6 +242,37 @@ function initialize(deps = {}) {
     }
   };
 
+  // ============================================================================
+  // CHANNEL FEED CHECK (RSS feeds reveal new uploads; yt-dlp lists changed tabs)
+  // ============================================================================
+  jobs.channelFeedCheckFrequency = async () => {
+    logger.info('Checking channel feeds for new videos');
+    try {
+      return await channelFeedCheck.run();
+    } catch (error) {
+      logger.error({ err: error }, 'Channel feed check failed');
+      return failedRun(error);
+    }
+  };
+
+  // ============================================================================
+  // COOKIE CHECK (the Test cookies probe; notifies when the cookies stop working)
+  // ============================================================================
+  jobs.cookieCheckFrequency = async () => {
+    try {
+      return await cookieHealth.runScheduledCheck();
+    } catch (error) {
+      logger.error({ err: error }, 'Cookie check failed');
+      return failedRun(error);
+    }
+  };
+
+  // Tasks that only run while their feature is switched on; the rest always run.
+  const TASK_ENABLED = {
+    ytdlpUpdateFrequency: (config) => Boolean(config.autoUpdateYtdlp) && !configModule.isElfhostedPlatform(),
+    cookieCheckFrequency: (config) => Boolean(config.cookiesEnabled),
+  };
+
   // Hooks the scheduler uses to report runs started elsewhere and to decide
   // whether a manual run may start now.
   const TASK_OPTIONS = {
@@ -251,9 +283,22 @@ function initialize(deps = {}) {
         ? { reason: 'managed', message: 'yt-dlp updates are managed by the hosting platform.' }
         : null),
     },
+    channelFeedCheckFrequency: {
+      isRunning: () => channelFeedCheck.isRunning(),
+      manualCooldownMs: MANUAL_RUN_COOLDOWN_MS,
+    },
     channelVideoCountsFrequency: {
       isRunning: () => tabVideoCounts.isBulkRunning(),
       getRunBlocker: () => tabVideoCounts.getBulkRunBlocker(),
+      manualCooldownMs: MANUAL_RUN_COOLDOWN_MS,
+    },
+    cookieCheckFrequency: {
+      isRunning: () => cookieTest.isRunning(),
+      // Cookies switched off reads as "turned off"; this is for cookies
+      // switched on with no file uploaded or configured yet.
+      getRunBlocker: async () => (configModule.getConfig().cookiesEnabled && !configModule.getCookiesPath()
+        ? { reason: 'no-cookie-file', message: 'No cookie file is active.' }
+        : null),
       manualCooldownMs: MANUAL_RUN_COOLDOWN_MS,
     },
   };
@@ -264,8 +309,7 @@ function initialize(deps = {}) {
       scheduledTasks.updateTask({
         id,
         expression: getSchedule(config, id),
-        enabled: id !== 'ytdlpUpdateFrequency' ||
-          (Boolean(config.autoUpdateYtdlp) && !configModule.isElfhostedPlatform()),
+        enabled: TASK_ENABLED[id] ? TASK_ENABLED[id](config) : true,
         run,
         ...TASK_OPTIONS[id],
       });
