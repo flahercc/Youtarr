@@ -189,7 +189,7 @@ describe('ManualDownload', () => {
     fireEvent.click(screen.getByTestId('validate-button'));
 
     await waitFor(() => {
-      expect(screen.getByText('This video is members-only and cannot be downloaded.')).toBeInTheDocument();
+      expect(screen.getByText(/This video is members-only\. Add cookies from an account that is a member/)).toBeInTheDocument();
     });
   });
 
