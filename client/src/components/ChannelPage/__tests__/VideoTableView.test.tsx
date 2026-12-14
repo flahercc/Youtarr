@@ -382,6 +382,15 @@ describe('VideoTableView Component', () => {
       expect(headerCheckbox).toHaveAttribute('data-indeterminate', 'true');
     });
 
+    test('header checkbox is unchecked when the only selected video is on another page', () => {
+      renderWithProviders(
+        <VideoTableView {...defaultProps} checkedBoxes={['on-another-page']} />
+      );
+      const headerCheckbox = screen.getAllByRole('checkbox')[0];
+      expect(headerCheckbox).not.toBeChecked();
+      expect(headerCheckbox).not.toHaveAttribute('data-indeterminate', 'true');
+    });
+
     test('header checkbox is unchecked when videos array is empty', () => {
       renderWithProviders(<VideoTableView {...defaultProps} videos={[]} />);
       const checkboxes = screen.getAllByRole('checkbox');
@@ -1143,6 +1152,24 @@ describe('VideoTableView Component', () => {
     test('does not render Watched chip when watchedBy is absent', () => {
       renderWithProviders(<VideoTableView {...defaultProps} />);
       expect(screen.queryByText('Watched')).not.toBeInTheDocument();
+    });
+  });
+  describe('Members-only access', () => {
+    test('shows the access chip and a row checkbox for a video the cookies can open', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'confirmed' as const };
+      renderWithProviders(<VideoTableView {...defaultProps} videos={[video]} />);
+
+      expect(screen.getByText('Members: access')).toBeInTheDocument();
+      expect(screen.getAllByRole('checkbox')).toHaveLength(2);
+    });
+
+    test('shows the access chip and no row checkbox for a video the cookies were denied', () => {
+      const video = { ...mockVideo, availability: 'subscriber_only', members_access: 'denied' as const };
+      renderWithProviders(<VideoTableView {...defaultProps} videos={[video]} />);
+
+      expect(screen.getByText('Members: no access')).toBeInTheDocument();
+      // Only the header checkbox
+      expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     });
   });
 });

@@ -15,14 +15,17 @@ interface ManualDownloadProps {
   ) => Promise<void>;
   token: string | null;
   defaultResolution?: string;
+  defaultProtect?: boolean;
 }
 
-const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080' }) => {
+const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080', defaultProtect = false }) => {
   const {
     validatedVideos,
     isValidating,
     errorMessage,
     successMessage,
+    validationWarning,
+    setValidationWarning,
     setErrorMessage,
     setSuccessMessage,
     validateUrl,
@@ -88,6 +91,8 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
         isValidating={isValidating}
         disabled={isDownloading}
         onOpenBulkImport={() => setShowBulkImport(true)}
+        validationWarning={validationWarning}
+        onDismissWarning={() => setValidationWarning(null)}
       />
 
       <NewVideosQueue
@@ -127,6 +132,7 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
         videoCount={pendingDownload?.length ?? 0}
         missingVideoCount={missingVideoCount}
         defaultResolution={defaultResolution}
+        defaultProtect={defaultProtect}
         mode="manual"
         defaultResolutionSource="global"
         token={token}
