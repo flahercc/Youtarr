@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Box, Alert, Snackbar } from '../../ui';
+import { Box, Alert, AlertTitle, Snackbar } from '../../ui';
 import AddVideosPanel from './AddVideosPanel';
 import DownloadSettingsDialog from './DownloadSettingsDialog';
 import BulkImportDialog from './BulkImportDialog';
@@ -15,14 +15,17 @@ interface ManualDownloadProps {
   ) => Promise<void>;
   token: string | null;
   defaultResolution?: string;
+  defaultProtect?: boolean;
 }
 
-const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080' }) => {
+const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080', defaultProtect = false }) => {
   const {
     validatedVideos,
     isValidating,
     errorMessage,
     successMessage,
+    validationWarning,
+    setValidationWarning,
     setErrorMessage,
     setSuccessMessage,
     validateUrl,
@@ -90,6 +93,18 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
         onOpenBulkImport={() => setShowBulkImport(true)}
       />
 
+      {validationWarning && (
+        <Alert
+          severity="warning"
+          onClose={() => setValidationWarning(null)}
+          data-testid="validation-warning"
+          className="mb-4"
+        >
+          <AlertTitle>Could not add this video</AlertTitle>
+          {validationWarning}
+        </Alert>
+      )}
+
       <NewVideosQueue
         token={token}
         manualVideos={validatedVideos}
@@ -127,6 +142,7 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
         videoCount={pendingDownload?.length ?? 0}
         missingVideoCount={missingVideoCount}
         defaultResolution={defaultResolution}
+        defaultProtect={defaultProtect}
         mode="manual"
         defaultResolutionSource="global"
         token={token}
