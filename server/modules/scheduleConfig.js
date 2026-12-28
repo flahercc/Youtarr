@@ -36,6 +36,7 @@ const SCHEDULES = {
   channelFeedCheckFrequency: { label: 'Check channels for new videos', default: '30 * * * *' },
   channelVideoCountsFrequency: { label: 'Refresh channel video counts', default: '45 4 * * *' },
   channelScanFrequency: { label: 'New videos scan', default: '0 14 * * *' },
+  cookieCheckFrequency: { label: 'Check YouTube cookies', default: '10 */8 * * *' },
 };
 
 function isValidBound(token, { min, max, names = [] }) {

@@ -1,19 +1,9 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import { cn } from '../../lib/cn';
 import { MenuItem } from './select';
-
-function getOverlayInsets() {
-  if (typeof window === 'undefined') {
-    return { top: 12, bottom: 16 };
-  }
-
-  const styles = window.getComputedStyle(document.documentElement);
-  const topInset = Number.parseFloat(styles.getPropertyValue('--app-shell-overlay-top-offset-px')) || 0;
-  const bottomInset = Number.parseFloat(styles.getPropertyValue('--mobile-nav-total-offset-px')) || 0;
-
-  return { top: topInset + 12, bottom: bottomInset + 16 };
-}
+import { clamp, getOverlayInsets } from './overlayInsets';
 
 type OverlayOrigin = {
   vertical: 'top' | 'bottom' | 'center';
@@ -83,10 +73,6 @@ function getMenuSize(menuElement: HTMLElement | null): MenuSize {
   const height = menuElement.scrollHeight || Number.parseFloat(computedStyle.height) || rect.height || 0;
 
   return { width, height };
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max);
 }
 
 function buildPlacement(
@@ -295,7 +281,9 @@ const Menu: React.FC<MenuProps> = (props) => {
   // Strip maxHeight from PaperProps.style so we can apply the clamped value ourselves.
   const { maxHeight: _pMax, ...paperStyleRest } = PaperProps?.style ?? {};
 
-  return (
+  // Portaled to <body>: a transformed ancestor (a Card's hover lift) would
+  // otherwise become the containing block for the fixed positioning below.
+  return createPortal(
     <>
       {/* Backdrop */}
       {open && <div data-testid="menu-backdrop" className="fixed inset-0 z-40" onClick={onClose} />}
@@ -333,7 +321,8 @@ const Menu: React.FC<MenuProps> = (props) => {
       >
         {children}
       </div>
-    </>
+    </>,
+    document.body
   );
 };
 
@@ -352,7 +341,7 @@ export interface PopoverProps {
 }
 
 const Popover: React.FC<PopoverProps> = ({ open, anchorEl, onClose, children, className, PaperProps }) => {
-  const [pos, setPos] = React.useState<{ top: number; left: number } | null>(null);
+  const [pos, setPos] = React.useState<MenuPlacement | null>(null);
   const popoverRef = React.useRef<HTMLDivElement | null>(null);
   const overlayInsets = getOverlayInsets();
 
@@ -363,15 +352,31 @@ const Popover: React.FC<PopoverProps> = ({ open, anchorEl, onClose, children, cl
     const popoverWidth =
       popoverEl.getBoundingClientRect().width || popoverEl.scrollWidth || 0;
 
-    const top = rect.bottom + 4;
+    // Opens below the anchor, or above it when the content does not fit below
+    // and there is more room above: near the bottom of the screen the space
+    // below is a strip too short to read in. Uses the content's natural height
+    // for the reason given in getMenuSize.
+    const insets = getOverlayInsets();
+    const borders = popoverEl.offsetHeight - popoverEl.clientHeight;
+    const height = getMenuSize(popoverEl).height + borders;
+    const spaceBelow = window.innerHeight - insets.bottom - (rect.bottom + MENU_GAP);
+    const spaceAbove = rect.top - MENU_GAP - insets.top;
+    const above = height > spaceBelow && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(above ? spaceAbove : spaceBelow, 0);
+    const top = above ? rect.top - MENU_GAP - Math.min(height, maxHeight) : rect.bottom + MENU_GAP;
+
+    // The width a fixed element can use leaves out a classic scrollbar, which
+    // window.innerWidth includes. Placed against innerWidth the popover is
+    // squeezed, and each re-measure then moves it right and squeezes it more.
+    const usableWidth = document.documentElement.clientWidth || window.innerWidth;
     const viewportLeft = VIEWPORT_GUTTER;
-    const viewportRight = window.innerWidth - VIEWPORT_GUTTER;
+    const viewportRight = usableWidth - VIEWPORT_GUTTER;
     const maxLeft = Math.max(viewportRight - popoverWidth, viewportLeft);
     const left = clamp(rect.left, viewportLeft, maxLeft);
 
     setPos((current) => {
-      if (current && current.top === top && current.left === left) return current;
-      return { top, left };
+      if (current && current.top === top && current.left === left && current.maxHeight === maxHeight) return current;
+      return { top, left, maxHeight };
     });
   }, [open, anchorEl]);
 
@@ -380,15 +385,24 @@ const Popover: React.FC<PopoverProps> = ({ open, anchorEl, onClose, children, cl
     updatePosition();
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
+    // Content that arrives while it is open changes its height: placed above
+    // the anchor, it would otherwise grow down over it.
+    let resizeObserver: ResizeObserver | undefined;
+    if (popoverRef.current && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updatePosition);
+      resizeObserver.observe(popoverRef.current);
+    }
     return () => {
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
+      resizeObserver?.disconnect();
     };
   }, [open, updatePosition]);
 
   if (!open) return null;
 
-  return (
+  // Portaled to <body> for the same reason as Menu.
+  return createPortal(
     <>
       <div className="fixed inset-0 z-40" onClick={onClose} />
       <div
@@ -399,9 +413,7 @@ const Popover: React.FC<PopoverProps> = ({ open, anchorEl, onClose, children, cl
           top: pos?.top ?? 0,
           left: pos?.left ?? 0,
           zIndex: 1300,
-          maxHeight: pos
-            ? window.innerHeight - pos.top - overlayInsets.bottom
-            : window.innerHeight - overlayInsets.bottom,
+          maxHeight: pos ? pos.maxHeight : window.innerHeight - overlayInsets.bottom,
           maxWidth: 'min(28rem, calc(100vw - 24px))',
           overflowY: 'auto',
           visibility: pos ? 'visible' : 'hidden',
@@ -419,7 +431,8 @@ const Popover: React.FC<PopoverProps> = ({ open, anchorEl, onClose, children, cl
       >
         {children}
       </div>
-    </>
+    </>,
+    document.body
   );
 };
 
