@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { NavHeader } from '../NavHeader';
+import { useHeaderTrim } from '../HeaderTrim/useHeaderTrim';
 import { ThemeEngineProvider } from '../../../contexts/ThemeEngineContext';
 import { TooltipProvider } from '../../ui/tooltip';
 import { getThemeById, resolveThemeLayoutPolicy } from '../../../themes';
@@ -21,6 +22,12 @@ jest.mock('../DownloadActivityIndicator', () => ({
 jest.mock('../ScheduledTaskIndicator', () => ({
   ScheduledTaskIndicator: () => <div data-testid="scheduled-task-indicator" />,
 }));
+
+jest.mock('../HeaderTrim/useHeaderTrim', () => ({
+  useHeaderTrim: jest.fn(),
+}));
+
+const mockUseHeaderTrim = useHeaderTrim as jest.MockedFunction<typeof useHeaderTrim>;
 
 const NAV_ITEMS = [
   {
@@ -134,6 +141,55 @@ describe('NavHeader shared update indicator', () => {
 
     const channelsLink = screen.getByRole('link', { name: 'Channels' });
     expect(within(channelsLink).getByText('ChannelsIcon')).toBeInTheDocument();
+  });
+
+  it('lists grouped sub-items under their group headings in the top-nav menu', async () => {
+    const user = userEvent.setup();
+    renderHeader({
+      navItems: [
+        ...NAV_ITEMS,
+        {
+          key: 'settings',
+          label: 'Settings',
+          icon: <span>SettingsIcon</span>,
+          to: '/settings',
+          subItems: [
+            { key: 'core', label: 'Core', to: '/settings/core', group: 'Downloads & library' },
+            { key: 'cookies', label: 'Cookies', to: '/settings/cookies', group: 'Downloads & library' },
+            { key: 'plex', label: 'Plex', to: '/settings/plex', group: 'Media servers' },
+          ],
+        },
+      ],
+    });
+
+    await user.hover(screen.getByRole('link', { name: /Settings$/ }));
+
+    const downloads = screen.getByRole('group', { name: 'Downloads & library' });
+    expect(within(downloads).getAllByRole('link').map((link) => link.getAttribute('href')))
+      .toEqual(['/settings/core', '/settings/cookies']);
+    const servers = screen.getByRole('group', { name: 'Media servers' });
+    expect(within(servers).getByRole('link', { name: 'Plex' })).toHaveAttribute('href', '/settings/plex');
+  });
+
+  it('lists sub-items without a group as a plain top-nav menu', async () => {
+    const user = userEvent.setup();
+    renderHeader({
+      navItems: [{
+        key: 'downloads',
+        label: 'Downloads',
+        icon: <span>DownloadsIcon</span>,
+        to: '/downloads',
+        subItems: [
+          { key: 'download-manual', label: 'Manual Download', to: '/downloads/manual' },
+          { key: 'download-activity', label: 'Activity', to: '/downloads/activity' },
+        ],
+      }],
+    });
+
+    await user.hover(screen.getByRole('link', { name: /Downloads$/ }));
+
+    expect(screen.getByRole('link', { name: 'Activity' })).toHaveAttribute('href', '/downloads/activity');
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
   });
 
   it('hides section icons in top-nav theme buttons when disabled', () => {
@@ -277,5 +333,19 @@ describe('NavHeader shared update indicator', () => {
     const computedStyle = window.getComputedStyle(headerInner);
     expect(computedStyle.paddingLeft).toBe('4px');
     expect(computedStyle.paddingRight).toBe('4px');
+  });
+
+  it('renders no header trim when none is active', () => {
+    renderHeader();
+
+    expect(screen.queryByTestId('header-trim')).not.toBeInTheDocument();
+  });
+
+  it('renders the active header trim', () => {
+    mockUseHeaderTrim.mockReturnValue('halloween');
+
+    renderHeader();
+
+    expect(screen.getByTestId('header-trim')).toHaveAttribute('data-trim', 'halloween');
   });
 });

@@ -29,6 +29,9 @@ jest.mock('../jobModule', () => ({
   startNextJob: jest.fn().mockResolvedValue()
 }));
 
+jest.mock('../mediaServers/libraryRefresh', () => ({
+  refreshAfterDownload: jest.fn().mockResolvedValue()
+}));
 jest.mock('../download/downloadExecutor');
 jest.mock('../download/ytdlpCommandBuilder');
 jest.mock('../channelModule', () => ({
@@ -1151,6 +1154,7 @@ describe('DownloadModule', () => {
       ];
       const plexModuleMock = require('../plexModule');
       plexModuleMock.refreshLibrariesForSubfolders = jest.fn().mockReturnValue(Promise.resolve());
+      jobModuleMock.getJob.mockReturnValue({ status: 'In Progress', data: { videos: [{ youtubeId: 'vid00000001' }] } });
 
       await downloadModule.doGroupedChannelDownloads({}, groups);
 
@@ -1165,10 +1169,46 @@ describe('DownloadModule', () => {
       ];
       const plexModuleMock = require('../plexModule');
       plexModuleMock.refreshLibrariesForSubfolders = jest.fn().mockReturnValue(Promise.resolve());
+      jobModuleMock.getJob.mockReturnValue({ status: 'In Progress', data: { videos: [{ youtubeId: 'vid00000001' }] } });
 
       await downloadModule.doGroupedChannelDownloads({}, groups);
 
+      expect(plexModuleMock.refreshLibrariesForSubfolders).toHaveBeenCalledTimes(1);
       expect(plexModuleMock.refreshLibrariesForSubfolders).toHaveBeenCalledWith(['kids', 'music']);
+    });
+
+    it('refreshes Jellyfin and Emby once after all groups when the job downloaded videos', async () => {
+      const groups = [
+        { quality: '1080', subFolder: 'kids', channels: [{ channel_id: 'UC1' }] },
+        { quality: '720', subFolder: 'music', channels: [{ channel_id: 'UC2' }] },
+      ];
+      jest.spyOn(downloadModule, 'executeGroupDownload').mockResolvedValue();
+      jobModuleMock.getJob.mockReturnValue({
+        status: 'In Progress',
+        data: { videos: [{ youtubeId: 'vid00000001' }, { youtubeId: 'vid00000002' }] }
+      });
+      const libraryRefresh = require('../mediaServers/libraryRefresh');
+
+      await downloadModule.doGroupedChannelDownloads({}, groups);
+
+      expect(libraryRefresh.refreshAfterDownload).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips every media server refresh when no group downloaded anything', async () => {
+      const groups = [
+        { quality: '1080', subFolder: null, channels: [{ channel_id: 'UC1' }] }
+      ];
+      jest.spyOn(downloadModule, 'executeGroupDownload').mockResolvedValue();
+      jobModuleMock.getJob.mockReturnValue({ status: 'In Progress', data: { videos: [] } });
+      const libraryRefresh = require('../mediaServers/libraryRefresh');
+      const plexModuleMock = require('../plexModule');
+      plexModuleMock.refreshLibrariesForSubfolders = jest.fn().mockReturnValue(Promise.resolve());
+
+      await downloadModule.doGroupedChannelDownloads({}, groups);
+
+      expect(plexModuleMock.refreshLibrariesForSubfolders).not.toHaveBeenCalled();
+      expect(libraryRefresh.refreshAfterDownload).not.toHaveBeenCalled();
+      expect(jobModuleMock.startNextJob).toHaveBeenCalled();
     });
 
     it('should hand accumulated diagnoses to the run tracker on completion', async () => {
@@ -1482,6 +1522,39 @@ describe('DownloadModule', () => {
       await downloadModule.enqueueAutoRetryJob({ retryVideos: [retryVideo], autoRetryAttempt: 1, sourceJobData });
 
       expect(doSpecificDownloadsSpy.mock.calls[0][0].body.externalRequest).toBe(true);
+    });
+
+    it.each([
+      ['a Sonarr/Radarr grab', 'Manually Added Urls (Sonarr/Radarr grab)'],
+      ['a retry of one', 'Auto-retry: 1 video (Sonarr/Radarr grab)'],
+    ])('names the retry of %s after the grab', async (_name, jobLabel) => {
+      await downloadModule.enqueueAutoRetryJob({
+        retryVideos: [retryVideo], autoRetryAttempt: 1, sourceJobData: { jobLabel },
+      });
+
+      expect(doSpecificDownloadsSpy.mock.calls[0][0].body.jobLabel).toBe('Auto-retry: 1 video (Sonarr/Radarr grab)');
+    });
+
+    it('keeps the retry of a quiet blocked grab quiet', async () => {
+      await downloadModule.enqueueAutoRetryJob({
+        retryVideos: [retryVideo], autoRetryAttempt: 1, sourceJobData: { quietBlockedFailure: true },
+      });
+
+      expect(doSpecificDownloadsSpy.mock.calls[0][0].body.quietBlockedFailure).toBe(true);
+    });
+
+    it('leaves the quiet flag off the retry of any other job', async () => {
+      await downloadModule.enqueueAutoRetryJob({ retryVideos: [retryVideo], autoRetryAttempt: 1, sourceJobData: {} });
+
+      expect(doSpecificDownloadsSpy.mock.calls[0][0].body).not.toHaveProperty('quietBlockedFailure');
+    });
+
+    it('leaves the retry of a manual download with the plain label', async () => {
+      await downloadModule.enqueueAutoRetryJob({
+        retryVideos: [retryVideo], autoRetryAttempt: 1, sourceJobData: { jobLabel: 'Manually Added Urls' },
+      });
+
+      expect(doSpecificDownloadsSpy.mock.calls[0][0].body.jobLabel).toBe('Auto-retry: 1 video');
     });
 
     it('splits mixed authenticated and anonymous retries into separate jobs', async () => {
@@ -1884,6 +1957,24 @@ describe('DownloadModule', () => {
           isContinuation: false
         })
       );
+    });
+
+    it('tells the executor to protect the videos of a download the user chose to protect', async () => {
+      jobModuleMock.getJob.mockReturnValue({ status: 'In Progress' });
+
+      await downloadModule.doSpecificDownloads({
+        body: { urls: ['https://youtube.com/watch?v=abc123'], overrideSettings: { protect: true } },
+      });
+
+      expect(mockDownloadExecutor.doDownload.mock.calls[0][7]).toMatchObject({ protectVideos: true });
+    });
+
+    it('does not ask the executor to protect videos by default', async () => {
+      jobModuleMock.getJob.mockReturnValue({ status: 'In Progress' });
+
+      await downloadModule.doSpecificDownloads({ body: { urls: ['https://youtube.com/watch?v=abc123'] } });
+
+      expect(mockDownloadExecutor.doDownload.mock.calls[0][7]).toMatchObject({ protectVideos: false });
     });
 
     it('uses a job id passed in options and returns it', async () => {
@@ -3034,6 +3125,19 @@ describe('DownloadModule', () => {
       expect(body.overrideSettings).toMatchObject({ subfolder: 'DialogFolder', rating: 'R', subfolderFallback: 'PLFolder' });
     });
 
+    it('carries the dialog protect choice into each queued playlist job', async () => {
+      PlaylistVideoMock.findAll.mockResolvedValue([{ youtube_id: 'a', channel_id: null }]);
+      VideoMock.findOne.mockResolvedValue(null);
+      grouperMock.buildGroups.mockResolvedValue([
+        { resolution: '1080', audioFormat: null, skipVideoFolder: false, youtubeIds: ['a'] },
+      ]);
+      const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length, acceptedIds: [], alreadyActiveIds: [] }));
+
+      await downloadModule.doPlaylistDownloads(mockPlaylist, { youtubeIds: ['a'], overrideSettings: { protect: true } });
+
+      expect(spy.mock.calls[0][0].body.overrideSettings).toMatchObject({ protect: true });
+    });
+
     it('does not send any rating keys when neither dialog nor playlist set a rating', async () => {
       PlaylistVideoMock.findAll.mockResolvedValue([{ youtube_id: 'a', channel_id: null }]);
       VideoMock.findOne.mockResolvedValue(null);
@@ -3091,9 +3195,87 @@ describe('DownloadModule', () => {
       const callArgs = PlaylistVideoMock.findAll.mock.calls[0][0];
       expect(callArgs.order).toEqual([['position', 'ASC']]);
       expect(callArgs.attributes).toEqual(
-        ['id', 'youtube_id', 'channel_id', 'channel_name', 'title', 'position', 'published_at', 'added_at', 'first_seen_at', 'auto_download_requested', 'auto_download_last_attempt_at']
+        ['id', 'youtube_id', 'channel_id', 'channel_name', 'title', 'duration', 'position', 'published_at', 'added_at', 'first_seen_at', 'auto_download_requested', 'auto_download_last_attempt_at']
       );
       expect(callArgs.limit).toBeUndefined();
+    });
+
+    describe('with playlist download filters', () => {
+      const filteredPlaylist = { ...mockPlaylist, min_duration: 600, max_duration: null, title_filter_regex: null };
+      const queuedUrls = (spy) => spy.mock.calls.map(([{ body }]) => body.urls);
+
+      beforeEach(() => {
+        PlaylistVideoMock.findAll.mockResolvedValue([
+          { id: 1, youtube_id: 'short', channel_id: 'UC1', title: 'Short', duration: 30 },
+          { id: 2, youtube_id: 'long', channel_id: 'UC1', title: 'Long', duration: 900 },
+        ]);
+        VideoMock.findOne.mockResolvedValue(null);
+        ChannelMock.findOne.mockResolvedValue({ channel_id: 'UC1' });
+      });
+
+      it('download all leaves out the videos the filters skip', async () => {
+        const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+        await downloadModule.doPlaylistDownloads(filteredPlaylist);
+        expect(queuedUrls(spy)).toEqual([['https://www.youtube.com/watch?v=long']]);
+      });
+
+      it('an explicit selection downloads a video the filters skip', async () => {
+        PlaylistVideoMock.findAll.mockResolvedValue([
+          { id: 1, youtube_id: 'short', channel_id: 'UC1', title: 'Short', duration: 30 },
+        ]);
+        const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+        await downloadModule.doPlaylistDownloads(filteredPlaylist, { youtubeIds: ['short'] });
+        expect(queuedUrls(spy)).toEqual([['https://www.youtube.com/watch?v=short']]);
+      });
+
+      it('a scheduled run skips filtered discoveries without spending their allowance', async () => {
+        const p = { ...filteredPlaylist, auto_download_baseline_at: new Date('2026-07-01'), auto_download_baseline_id: 0 };
+        const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+        await downloadModule.doPlaylistDownloads(p, { limitToRecent: true, overrideSettings: { videoCount: 1 } });
+        expect(queuedUrls(spy)).toEqual([['https://www.youtube.com/watch?v=long']]);
+      });
+
+      // The title pattern goes through the real Python matcher, which rejects it.
+      describe('when the title filter cannot be evaluated on a scheduled run', () => {
+        const brokenPlaylist = () => ({
+          ...filteredPlaylist, min_duration: null, title_filter_regex: '[unclosed',
+          auto_download_baseline_at: new Date('2026-07-01'), auto_download_baseline_id: 0,
+        });
+        const run = (p) => downloadModule.doPlaylistDownloads(p, { limitToRecent: true, overrideSettings: { videoCount: 5 } });
+
+        beforeEach(() => {
+          PlaylistVideoMock.findAll.mockResolvedValue([
+            { id: 1, youtube_id: 'unselected', channel_id: 'UC1', title: 'Unselected', duration: 900 },
+            { id: 2, youtube_id: 'selected', channel_id: 'UC1', title: 'Selected', duration: 900, auto_download_requested: true },
+          ]);
+        });
+
+        it('fails the playlist with the reason, so the sweep is not recorded as finding nothing', async () => {
+          jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+          await expect(run(brokenPlaylist())).rejects.toThrow(/Download filters could not be evaluated.*Invalid regex pattern/);
+        });
+
+        it('queues the videos the user selected before failing, and holds the rest', async () => {
+          const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+          await run(brokenPlaylist()).catch(() => {});
+          expect(queuedUrls(spy)).toEqual([['https://www.youtube.com/watch?v=selected']]);
+        });
+
+        it('reports how many videos it queued on the error', async () => {
+          jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+          await expect(run(brokenPlaylist())).rejects.toMatchObject({ queued: 1 });
+        });
+      });
+
+      it('a scheduled run still retries a filtered video the user selected', async () => {
+        const p = { ...filteredPlaylist, auto_download_baseline_at: new Date('2026-07-01'), auto_download_baseline_id: 10 };
+        PlaylistVideoMock.findAll.mockResolvedValue([
+          { id: 1, youtube_id: 'short', channel_id: 'UC1', title: 'Short', duration: 30, auto_download_requested: true },
+        ]);
+        const spy = jest.spyOn(downloadModule, 'doSpecificDownloads').mockImplementation(async ({ body }) => ({ queued: body.urls.length }));
+        await downloadModule.doPlaylistDownloads(p, { limitToRecent: true, overrideSettings: { videoCount: 1 } });
+        expect(queuedUrls(spy)).toEqual([['https://www.youtube.com/watch?v=short']]);
+      });
     });
 
     it('uses ASC order on unlimited bulk runs (no limitToRecent)', async () => {

@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const configModule = require('./configModule');
 const ytDlpRunner = require('./ytDlpRunner');
+const ytdlpCommandBuilder = require('./download/ytdlpCommandBuilder');
 const logger = require('../logger');
 const youtubeApi = require('./youtubeApi');
 const ChannelVideo = require('../models/channelvideo');
@@ -11,6 +12,7 @@ const { parseTierFromFormatNote, selectionTierForHeight } = require('./resolutio
 const { isFileForVideo } = require('./filesystem/pathBuilder');
 const { slimInfoJson } = require('./infoJsonSlimmer');
 const membersAccess = require('./membersAccess');
+const { buildWatchUrl } = require('./constants/youtube');
 
 const NULL_METADATA = {
   description: null,
@@ -37,6 +39,7 @@ const NULL_METADATA = {
 };
 
 const YTDLP_FETCH_TIMEOUT_MS = 60000;
+const PROBE_FETCH_TIMEOUT_MS = 30000;
 
 // Convert yt-dlp upload_date (YYYYMMDD) to the ISO string format used by
 // channelvideos.publishedAt. Returns null if unparseable.
@@ -115,7 +118,7 @@ class VideoMetadataModule {
         logger.debug({ youtubeId }, 'No cached .info.json, fetching via yt-dlp');
         try {
           rawData = slimInfoJson(await ytDlpRunner.fetchMetadata(
-            `https://www.youtube.com/watch?v=${youtubeId}`,
+            buildWatchUrl(youtubeId),
             YTDLP_FETCH_TIMEOUT_MS
           ));
           fetchedMembersState = await membersAccess.recordFetchOutcome(youtubeId, { availability: rawData?.availability ?? null });
@@ -256,7 +259,7 @@ class VideoMetadataModule {
   async checkMembersAccess(youtubeId) {
     try {
       const rawData = await ytDlpRunner.fetchMetadata(
-        `https://www.youtube.com/watch?v=${youtubeId}`,
+        buildWatchUrl(youtubeId),
         YTDLP_FETCH_TIMEOUT_MS
       );
       const state = await membersAccess.recordFetchOutcome(youtubeId, { availability: rawData?.availability ?? null });
@@ -271,6 +274,31 @@ class VideoMetadataModule {
         usedCookies: err.usedCookies === true,
       });
       return { membersAccess: state, checked: true };
+    }
+  }
+
+  /**
+   * The resolutions YouTube offers for a video, from one fresh yt-dlp fetch
+   * without cookies, for automated lookups. Unlike getVideoMetadata it reads
+   * and writes no .info.json, records no members-only access, never falls
+   * back to the API and updates no row.
+   *
+   * @param {string} youtubeId - YouTube video ID
+   * @param {Object} [options]
+   * @param {number} [options.timeoutMs]
+   * @returns {Promise<number[]|null>} Sorted tiers, or null when unknown. Never rejects.
+   */
+  async probeAvailableResolutions(youtubeId, { timeoutMs = PROBE_FETCH_TIMEOUT_MS } = {}) {
+    try {
+      const args = ytdlpCommandBuilder.buildMetadataFetchArgs(
+        buildWatchUrl(youtubeId),
+        { skipSleepRequests: true, cookiesEnabled: false }
+      );
+      const rawData = JSON.parse(await ytDlpRunner.run(args, { timeoutMs }));
+      return this._extractAvailableResolutions(rawData?.formats);
+    } catch (err) {
+      logger.debug({ err, youtubeId }, 'Resolution probe failed');
+      return null;
     }
   }
 
@@ -386,7 +414,7 @@ class VideoMetadataModule {
         uploadDate: apiResult.uploadDate,
         availability: apiResult.availability,
         isLive: apiResult.liveBroadcastContent === 'live',
-        webpageUrl: `https://www.youtube.com/watch?v=${youtubeId}`,
+        webpageUrl: buildWatchUrl(youtubeId),
         relatedFiles,
       };
     } catch (apiErr) {
